@@ -66,7 +66,9 @@ Skopiuj wyświetlony **Auth Token** — będzie potrzebny w kolejnym kroku.
    ```
 3. Przypnij ikonę **AG (Antigravity Chrome Bridge)** do paska narzędzi Chrome, kliknij ją, wklej **Token autoryzacyjny** z Kroku 2 *(oznaczenie **3**)* i kliknij **Zapisz i połącz**.
 
-Po poprawnym połączeniu kropka statusu zmieni kolor na zielony (**Połączono z Antigravity MCP**), a na ikonie wtyczki pojawi się znacznik **ON**.
+Po poprawnym połączeniu kropka statusu zmieni kolor na zielony (**Połączono z Antigravity MCP**), a na ikonie wtyczki pojawi się znacznik **ON**:
+
+![Aktywna ikona rozszerzenia Antigravity Chrome Bridge na pasku Chrome](assets/Chrome-Antigravity-bridge-extension.png)
 
 ### Krok 4: Rejestracja serwera MCP w Antigravity
 
