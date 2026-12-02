@@ -1,6 +1,6 @@
 /**
  * ============================================================================
- * Gmail AI Triage — Inbox Zero + 3-poziomowy raport tabelaryczny (Gemini API)
+ * Gmail AI Triage — Inbox Zero + kompaktowy raport tabelaryczny AI (Gemini API)
  * ============================================================================
  *
  * Opis:
@@ -8,31 +8,48 @@
  *   do automatycznego porządkowania skrzynki Gmail codziennie o godz.
  *   9:00 oraz 15:00 (strefa Europe/Warsaw).
  *
- *   Zasada działania (Inbox Zero — tylko dzisiejsze nieprzetworzone maile):
- *     1. Skanuje wszystkie nieprzetworzone maile z DZISIAJ (zarówno będące
- *        jeszcze w Odebranych, jak i automatycznie zarchiwizowane filtrem Gmail).
- *     2. Automatycznie archiwizuje wszystkie pozostałe w Odebranych maile
- *        (poza własnymi raportami `[Gmail AI Triage]`).
- *     3. Jeśli nie ma żadnych nowych, nieprzetworzonych maili z dzisiaj —
- *        NIE wysyła raportu.
- *     4. Klasyfikuje każdą wiadomość przez Gemini AI do jednej z 3 sekcji:
- *        - ISTOTNE WIADOMOŚCI (wyraźnie wyróżnione na samej górze raportu)
- *        - WARTO ZOBACZYĆ (część środkowa)
- *        - ZARCHIWIZOWANE POZOSTAŁE SPRAWY (część dolna)
- *     5. Wysyła maksymalnie skondensowany, profesjonalny raport HTML w formie
- *        czytelnych tabel z 1-2 zdaniowym podsumowaniem oraz małymi przyciskami
- *        otwierającymi dany mail lub okno odpowiedzi w nowej karcie.
+ *   Zasada działania (v3.2 — sekcje tematyczne, cicha archiwizacja, 1-klik akcje):
+ *     1. Skanuje wyłącznie nieobsłużone wątki (bez etykiety `AI-Triage/*`)
+ *        oraz wątki z NOWĄ odpowiedzią od nadawcy — od daty startu raportu
+ *        (`START_DATE`: przy 1. uruchomieniu zapisuje dzisiejszą datę, więc na start
+ *        NIE wyłapuje wczorajszych i starszych nieoznaczonych maili).
+ *     2. Pomija adresy i domeny z czarnej listy (hybryda: Arkusz Google + 1-klik
+ *        z raportu Web App + opcjonalna stała lista w kodzie).
+ *     3. Gemini AI klasyfikuje każdą wiadomość do konkretnej sekcji raportu
+ *        (puste sekcje są ukrywane) oraz proponuje gotową odpowiedź:
+ *        - ISTOTNE (prawa ramka jasno niebieska):
+ *            • Istotne / Ada i Maja
+ *            • Istotne / Elektrimont Sp. z o.o. (@elektrimont.pl)
+ *            • Istotne / Finanse
+ *            • Istotne / LinkedIn — wiadomości bezpośrednie
+ *            • Istotne / Pozostałe
+ *        - BIEŻĄCE (prawa ramka jasno beżowa):
+ *            • Bieżące / Kalendarz
+ *            • Bieżące / Zakupy (sklepy internetowe: Allegro, Amazon, Temu,
+ *              AliExpress, zamówienia, faktury/rachunki/reklamacje za zakupy)
+ *            • Bieżące / Kurier (przesyłki: InPost, DPD, GLS, DHL, Allegro One,
+ *              Orlen Paczka, statusy „w drodze”, kody odbioru)
+ *            • Bieżące / Pozostałe
+ *        - DO WIADOMOŚCI (prawa ramka bardzo jasno szara):
+ *            • Do wiadomości — tylko zmiany polityk/regulaminów warte uwagi
+ *        - CICHA ARCHIWIZACJA (niewidoczne w raporcie):
+ *            • Powiadomienia LinkedIn o postach/artykułach -> etykieta `LinkedIn` + archiwum
+ *            • Pozostały szum (promocje, marketing, reszta regulaminów) -> archiwum
+ *     4. Wysyła lekki, zbity, tabelaryczny raport HTML:
+ *        - kliknięcie w tytuł przechodzi do maila,
+ *        - ikona ↗ otwiera maila w nowym oknie,
+ *        - ikona ↩ otwiera nowe okno odpowiedzi z gotową propozycją AI,
+ *        - ikona ⊘ automatycznie dodaje adres nadawcy do czarnej listy w Google Sheets.
  *
  * Bezpieczeństwo:
- *   - Klucz GEMINI_API_KEY przechowywany wyłącznie w Script Properties.
+ *   - Klucz `GEMINI_API_KEY` przechowywany wyłącznie w Script Properties.
  *   - `store: false` w Gemini Interactions API (brak zapisu treści maili w Google).
- *   - Automatyczny retry + fallback modeli przy błędach HTTP 503 / 429:
+ *   - Automatyczny retry + fallback modeli przy HTTP 503 / 429:
  *     gemini-3.8-flash -> gemini-3.5-flash-lite -> gemini-3.1-flash-lite.
- *   - Fail-safe: w razie całkowitej awarii API wiadomości nie są oznaczane
- *     jako przetworzone i zostaną ocenione przy kolejnym uruchomieniu.
+ *   - Fail-safe: w razie awarii API wątek NIE dostaje etykiety i zostaje w Odebranych.
  *
  * Autor:    Roman Pindela (roman.pindela@gmail.com)
- * Wersja:   2.2.0
+ * Wersja:   3.2.0
  * Licencja: MIT
  */
 
@@ -60,10 +77,10 @@ const CONFIG = {
   SUMMARY_RECIPIENT: '',
   SUMMARY_SUBJECT_PREFIX: '[Gmail AI Triage]',
 
-  // Jeśli nie ma nowych nieprzetworzonych maili z dzisiaj -> NIE wysyłaj raportu
+  // Jeśli brak widocznych wiadomości do raportu -> NIE wysyłaj pustego maila
   SEND_EMPTY_SUMMARY: false,
 
-  // Automatyczna archiwizacja WSZYSTKICH maili z Odebranych (poza własnymi raportami)
+  // Automatyczna archiwizacja WSZYSTKICH maili z Odebranych (poza raportami i błędami API)
   AUTO_ARCHIVE_ALL_INBOX: true,
 
   // Czy pomijać maile oznaczone gwiazdką przy archiwizacji? (false = archiwizuje wszystkie)
@@ -72,81 +89,136 @@ const CONFIG = {
   // Czy oznaczać zarchiwizowane wiadomości jako przeczytane? (false = zachowuje stan)
   MARK_ARCHIVED_AS_READ: false,
 
-  // Zakres analizy pojedynczego uruchomienia (tylko maile z DZISIAJ wg TIMEZONE)
-  ONLY_TODAY: true,
-  MAX_THREADS_PER_RUN: 50,      // Maks. liczba wątków na 1 uruchomienie
-  BATCH_SIZE: 10,               // Ile maili wysyłać w 1 zapytaniu do Gemini
+  // Data startu raportu w formacie 'YYYY-MM-DD' (strefa TIMEZONE).
+  // Puste '' = przy pierwszym uruchomieniu automatycznie zapisze dzisiejszą datę (00:00),
+  // dzięki czemu na start NIE wyłapie wczorajszych i starszych nieoznaczonych maili,
+  // a od jutra automatycznie złapie również nieobsłużone maile z poprzedniego wieczora.
+  START_DATE: '',
+
+  // Maksymalne okno wstecz (w dniach) podczas szukania nieobsłużonych wątków bez etykiety AI-Triage/*
+  MAX_LOOKBACK_DAYS: 7,
+
+  // Czy ponownie pokazać wątek z etykietą AI-Triage/*, jeśli pojawiła się w nim NOWA odpowiedź?
+  REPROCESS_ON_NEW_REPLY: true,
+
+  // Limity pojedynczego uruchomienia
+  MAX_THREADS_PER_RUN: 50,      // Maks. liczba nieobsłużonych wątków do oceny w 1 przebiegu
+  MAX_SCAN_THREADS: 250,        // Maks. liczba wątków skanowanych z wyszukiwarki Gmail
+  BATCH_SIZE: 8,                // Ile maili wysyłać w 1 zapytaniu do Gemini
   MAX_BODY_CHARS: 900,          // Ile znaków treści maila przekazywać do oceny AI
 
-  // Etykiety Gmail tworzone automatycznie przez skrypt
+  // Etykiety Gmail poświadczające, że wątek został obsłużony przez triage
   LABELS: {
     PARENT: 'AI-Triage',
     IMPORTANT: 'AI-Triage/Istotne',
-    WORTH_CHECKING: 'AI-Triage/Warto-zobaczyc',
-    OTHER: 'AI-Triage/Pozostale'
+    CURRENT: 'AI-Triage/Sprawy-biezace',
+    FYI: 'AI-Triage/Do-wiadomosci',
+    SILENT: 'AI-Triage/Pominiete',
+    LINKEDIN: 'LinkedIn'
   },
 
-  // Lista VIP — nadawcy (fragment adresu email lub domena), którzy ZAWSZE trafiają
-  // do sekcji ISTOTNE WIADOMOŚCI (nawet jeśli AI uznałoby inaczej)
-  VIP_SENDERS: [
-    // Przykład: 'aneta.pindela@gmail.com',
-    // Przykład: 'przedszkole',
-    // Przykład: '@gov.pl',
-    // Przykład: '@epuap.gov.pl'
-  ],
+  // Domeny firmowe zawsze kierowane do sekcji "Istotne / Elektrimont Sp. z o.o."
+  ELEKTRIMONT_DOMAINS: ['@elektrimont.pl'],
 
-  // Stała czarna lista triage — adresy email lub domeny (np. '@stomatologiapark.pl'),
-  // które będą całkowicie pomijane w triage i niewidoczne w raporcie.
-  // Uwaga: wpisy dodane przyciskiem "🚫" w raporcie zapisują się dynamicznie w Script Properties.
+  // Hybrydowa czarna lista: Arkusz Google (Google Sheets) + przyciski 1-klik (Web App)
+  BLACKLIST_SHEET_ID: '',
+  BLACKLIST_SHEET_NAME: 'Czarna lista',
+  BLACKLIST_SPREADSHEET_TITLE: 'Gmail AI Triage — Czarna lista',
+
+  // Opcjonalna stała czarna lista w kodzie (zawsze aktywna, niezależnie od Arkusza Google)
   BLACKLIST_SENDERS: [
     // Przykład: '@stomatologiapark.pl',
     // Przykład: 'powiadomienia@przyklad.pl'
   ],
 
   // Opcjonalny URL wdrożonej Aplikacji internetowej (Web App) tego skryptu.
-  // Można go wpisać tutaj LUB w Script Properties jako `WEB_APP_URL`.
-  // Po ustawieniu w raporcie pojawią się przyciski 1-klik: "🚫" oraz "Zarządzaj czarną listą".
+  // Po pierwszym otwarciu linku `/exec` skrypt automatycznie zapisuje go w Script Properties.
   WEB_APP_URL: '',
 
-  // Dodatkowe słowa-wskazówki dla sekcji ISTOTNE WIADOMOŚCI
-  IMPORTANT_HINTS: [
-    'przedszkole',
-    'Aneta',
-    'Adrianna',
-    'Maja',
-    'rodzina',
-    'urząd',
-    'ePUAP',
-    'mObywatel',
-    'ZUS',
-    'US',
-    'bank',
-    'przelew',
-    'faktura',
-    'współpraca',
-    'umowa',
-    'lekarz',
-    'wyniki badań',
-    'szkoła'
-  ]
+  // Opcjonalna lista VIP (pusta = pełna autonomia klasyfikacji AI)
+  VIP_SENDERS: [],
+
+  // Opcjonalne dodatkowe wskazówki dla AI
+  IMPORTANT_HINTS: []
 };
 
 const PROP_KEYS = {
   GEMINI_API_KEY: 'GEMINI_API_KEY',
   PROCESSED_MAP: 'GMAIL_AI_TRIAGE_PROCESSED_V2',
+  START_DATE: 'GMAIL_AI_TRIAGE_START_DATE',
   BLACKLIST: 'GMAIL_AI_TRIAGE_BLACKLIST_V1',
+  BLACKLIST_SHEET_ID: 'BLACKLIST_SHEET_ID',
   WEB_APP_URL: 'WEB_APP_URL',
   WEB_APP_TOKEN: 'GMAIL_AI_TRIAGE_WEB_TOKEN'
 };
 
+// Definicja widocznych sekcji raportu (kolejność wyświetlania; puste sekcje są ukrywane)
+const REPORT_SECTIONS = [
+  // ISTOTNE — prawa ramka jasno niebieska
+  { key: 'IMPORTANT_ADA_MAJA', group: 'IMPORTANT', title: 'Istotne / Ada i Maja', palette: 'blue' },
+  { key: 'IMPORTANT_ELEKTRIMONT', group: 'IMPORTANT', title: 'Istotne / Elektrimont Sp. z o.o.', palette: 'blue' },
+  { key: 'IMPORTANT_FINANCE', group: 'IMPORTANT', title: 'Istotne / Finanse', palette: 'blue' },
+  { key: 'IMPORTANT_LINKEDIN_DM', group: 'IMPORTANT', title: 'Istotne / LinkedIn — wiadomości', palette: 'blue' },
+  { key: 'IMPORTANT_OTHER', group: 'IMPORTANT', title: 'Istotne / Pozostałe', palette: 'blue' },
+
+  // BIEŻĄCE — prawa ramka jasno beżowa
+  { key: 'CURRENT_CALENDAR', group: 'CURRENT', title: 'Bieżące / Kalendarz', palette: 'beige' },
+  { key: 'CURRENT_SHOPPING', group: 'CURRENT', title: 'Bieżące / Zakupy', palette: 'beige' },
+  { key: 'CURRENT_COURIER', group: 'CURRENT', title: 'Bieżące / Kurier', palette: 'beige' },
+  { key: 'CURRENT_OTHER', group: 'CURRENT', title: 'Bieżące / Pozostałe', palette: 'beige' },
+
+  // DO WIADOMOŚCI — prawa ramka bardzo jasno szara (tylko istotne zmiany regulaminów/polityk)
+  { key: 'FYI_WORTH_KNOWING', group: 'FYI', title: 'Do wiadomości', palette: 'gray' }
+];
+
+const SECTION_PALETTES = {
+  blue: {
+    rightBorder: '#6ba8e5',
+    headerBg: '#edf5fd',
+    headerBorder: '#dbeafa',
+    titleColor: '#1a4d86',
+    countBg: '#d8e9fa',
+    countColor: '#1a4d86',
+    rowBg: '#ffffff',
+    rowAltBg: '#f9fcff',
+    rowBorder: '#edf2f7',
+    tagBg: '#e4f0fc',
+    tagColor: '#1a4d86'
+  },
+  beige: {
+    rightBorder: '#cfb78a',
+    headerBg: '#f7f2e7',
+    headerBorder: '#ebe2cf',
+    titleColor: '#6d5227',
+    countBg: '#ebe0cb',
+    countColor: '#6d5227',
+    rowBg: '#ffffff',
+    rowAltBg: '#fdfcf8',
+    rowBorder: '#f1ece2',
+    tagBg: '#f2ead9',
+    tagColor: '#6d5227'
+  },
+  gray: {
+    rightBorder: '#cbd5e1',
+    headerBg: '#f4f5f7',
+    headerBorder: '#e6e8ec',
+    titleColor: '#4b5563',
+    countBg: '#e5e7eb',
+    countColor: '#4b5563',
+    rowBg: '#ffffff',
+    rowAltBg: '#fafafa',
+    rowBorder: '#eef0f3',
+    tagBg: '#eef0f3',
+    tagColor: '#4b5563'
+  }
+};
+
 // ============================================================================
-// GŁÓWNE FUNKCJE URUCHOMIENIOWE
+// GŁÓWNE FUNKCJE URUCHOMIENIOWE I KONFIGURACYJNE
 // ============================================================================
 
 /**
  * Główna funkcja uruchamiana przez wyzwalacze czasowe (9:00 i 15:00).
- * Archiwizuje wszystkie maile w Odebranych, ocenia dzisiejsze nieprzetworzone
- * wiadomości i wysyła 3-sekcyjny raport HTML (tylko gdy są nowe maile).
  */
 function runGmailAiTriage() {
   executeTriage_({ dryRun: false });
@@ -154,11 +226,95 @@ function runGmailAiTriage() {
 
 /**
  * BEZPIECZNY TRYB TESTOWY (Dry Run):
- * Klasyfikuje dzisiejsze nieprzetworzone maile przez Gemini AI i wysyła podgląd
- * raportu HTML na skrzynkę, ale NIE archiwizuje wiadomości i NIE zapisuje stanu.
+ * Klasyfikuje nieobsłużone maile od daty startu i wysyła podgląd raportu HTML,
+ * ale NIE archiwizuje, NIE nadaje etykiet i NIE zapisuje stanu.
  */
 function testDryRun() {
   executeTriage_({ dryRun: true });
+}
+
+/**
+ * 1-KLIK KONFIGURACJA ARKUSZA CZARNEJ LISTY (Google Sheets):
+ * Tworzy nowy, sformatowany Arkusz Google "Gmail AI Triage — Czarna lista"
+ * (lub podłącza istniejący), migruje dotychczasowe wpisy i zapisuje BLACKLIST_SHEET_ID.
+ */
+function setupBlacklistSheet() {
+  const result = ensureBlacklistSheetConnected_({ createIfMissing: true });
+  Logger.log('=== Konfiguracja Arkusza Google (Czarna lista) ===');
+  Logger.log('Status: %s', result.created ? 'UTWORZONO NOWY ARKUSZ' : 'POŁĄCZONO ISTNIEJĄCY ARKUSZ');
+  Logger.log('ID Arkusza (Script Properties -> BLACKLIST_SHEET_ID): %s', result.sheetId);
+  Logger.log('Link do Arkusza Google: %s', result.sheetUrl);
+  if (result.migratedCount > 0) {
+    Logger.log('Przeniesiono wcześniejsze wpisy ze Script Properties: %s', result.migratedCount);
+  }
+  Logger.log('Aktywnych wpisów na czarnej liście: %s', result.activeCount);
+  return result.sheetUrl;
+}
+
+/**
+ * Ręczne zapisanie adresu wdrożonej aplikacji Web App (`.../exec`) w Script Properties.
+ * Przykład: setWebAppUrl('https://script.google.com/macros/s/.../exec')
+ */
+function setWebAppUrl(url) {
+  const clean = String(url || '').trim().split('?')[0].replace(/\/+$/, '');
+  if (!/^https:\/\/script\.google\.com\/.*\/exec$/i.test(clean)) {
+    throw new Error('Podaj pełny adres wdrożenia Web App kończący się na /exec (https://script.google.com/macros/s/.../exec).');
+  }
+  PropertiesService.getScriptProperties().setProperty(PROP_KEYS.WEB_APP_URL, clean);
+  Logger.log('Zapisano WEB_APP_URL: %s — przyciski 1-klik ⊘ są aktywne!', clean);
+}
+
+/**
+ * Szybka diagnostyka całej konfiguracji (API key, Arkusz Google, Web App, data startu, triggery).
+ */
+function checkSetup() {
+  const props = PropertiesService.getScriptProperties();
+  const hasApiKey = Boolean((props.getProperty(PROP_KEYS.GEMINI_API_KEY) || '').trim());
+  const sheetId = getBlacklistSheetId_();
+  const sheetUrl = sheetId ? buildSpreadsheetUrl_(sheetId) : '';
+  const webAppUrl = getWebAppUrl_();
+  const storedStart = (props.getProperty(PROP_KEYS.START_DATE) || '').trim();
+  const configStart = normalizeIsoDate_(CONFIG.START_DATE);
+  const triggers = ScriptApp.getProjectTriggers().filter(function (t) {
+    return t.getHandlerFunction() === 'runGmailAiTriage';
+  });
+
+  Logger.log('=== Diagnostyka Gmail AI Triage v3.2 ===');
+  Logger.log('[%s] GEMINI_API_KEY: %s', hasApiKey ? 'OK' : 'BRAK', hasApiKey ? 'ustawiony' : 'DODAJ w Ustawienia projektu -> Właściwości skryptu');
+  Logger.log(
+    '[%s] Arkusz czarnej listy (Google Sheets): %s',
+    sheetId ? 'OK' : 'NIEPOŁĄCZONY',
+    sheetId ? sheetUrl : 'Uruchom funkcję setupBlacklistSheet() aby utworzyć automatycznie'
+  );
+  Logger.log(
+    '[%s] Panel Web App (przyciski 1-klik ⊘): %s',
+    webAppUrl ? 'OK' : 'NIEPOŁĄCZONY',
+    webAppUrl || 'Wdróż jako Aplikacja internetowa i otwórz raz link /exec (lub wpisz WEB_APP_URL)'
+  );
+
+  if (sheetId) {
+    try {
+      const entries = loadSheetBlacklistEntries_();
+      const active = entries.filter(function (e) { return e.active; }).length;
+      Logger.log('[OK] Odczyt Arkusza Google działa — wpisów razem: %s (aktywnych: %s)', entries.length, active);
+    } catch (err) {
+      Logger.log('[BŁĄD] Nie udało się otworzyć Arkusza Google (%s): %s', sheetId, err.message);
+    }
+  }
+
+  Logger.log(
+    '[INFO] Data startu raportu: %s',
+    configStart
+      ? configStart + ' (z CONFIG.START_DATE)'
+      : storedStart
+        ? storedStart + ' (zapisana automatycznie w Script Properties)'
+        : 'ustawi się automatycznie na DZISIAJ przy pierwszym uruchomieniu runGmailAiTriage()'
+  );
+  Logger.log(
+    '[%s] Wyzwalacze czasowe (runGmailAiTriage): %s',
+    triggers.length > 0 ? 'OK' : 'BRAK',
+    triggers.length > 0 ? triggers.length + ' aktywnych (harmonogram: ' + CONFIG.SCHEDULE_HOURS.join(':00, ') + ':00)' : 'Uruchom funkcję setupTriggers()'
+  );
 }
 
 /**
@@ -210,15 +366,36 @@ function removeTriggers() {
 }
 
 /**
- * Czyści pamięć przetworzonych wiadomości (przydatne podczas testów).
+ * Ustawia ręcznie datę startu raportu (format 'YYYY-MM-DD').
+ */
+function setStartDate(dateIso) {
+  const clean = normalizeIsoDate_(dateIso);
+  if (!clean) {
+    throw new Error('Nieprawidłowy format daty. Użyj YYYY-MM-DD, np. setStartDate("2026-12-03").');
+  }
+  PropertiesService.getScriptProperties().setProperty(PROP_KEYS.START_DATE, clean);
+  Logger.log('Ustawiono datę startu raportu (GMAIL_AI_TRIAGE_START_DATE): %s', clean);
+}
+
+/**
+ * Resetuje datę startu raportu na dzisiejszą datę (00:00 wg CONFIG.TIMEZONE).
+ */
+function resetStartDateToToday() {
+  const todayIso = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd');
+  PropertiesService.getScriptProperties().setProperty(PROP_KEYS.START_DATE, todayIso);
+  Logger.log('Zresetowano datę startu raportu na DZISIAJ: %s.', todayIso);
+}
+
+/**
+ * Czyści pamięć ostatnio przetworzonych ID wiadomości (przydatne podczas testów).
  */
 function resetProcessedHistory() {
   PropertiesService.getScriptProperties().deleteProperty(PROP_KEYS.PROCESSED_MAP);
-  Logger.log('Wyczyszczono historię przetworzonych wiadomości.');
+  Logger.log('Wyczyszczono pamięć PROCESSED_MAP.');
 }
 
 // ============================================================================
-// LOGIKA GŁÓWNA TRIAGE (INBOX ZERO + 3 SEKCJE)
+// LOGIKA GŁÓWNA TRIAGE (SEKCJE TEMATYCZNE + CICHA ARCHIWIZACJA + INBOX ZERO)
 // ============================================================================
 
 /**
@@ -229,32 +406,61 @@ function executeTriage_(options) {
   const dryRun = Boolean(options && options.dryRun);
   const startTime = new Date();
   const apiKey = getGeminiApiKey_();
+  const dateWindow = resolveEffectiveStartWindow_(startTime, dryRun);
 
-  Logger.log('=== Start Gmail AI Triage v2.1 (dryRun=%s) ===', dryRun);
+  Logger.log(
+    '=== Start Gmail AI Triage v3.2 (dryRun=%s, zakres od=%s, dataStartu=%s) ===',
+    dryRun,
+    dateWindow.effectiveStartIso,
+    dateWindow.startDateIso
+  );
+  if (!getWebAppUrl_()) {
+    Logger.log(
+      '[UWAGA] Brak WEB_APP_URL — przycisk ⊘ otworzy Arkusz Google zamiast automatycznej blokady 1-klik. ' +
+      'Wdróż Web App (Wdróż -> Aplikacja internetowa) i otwórz raz link /exec albo uruchom setWebAppUrl("...").'
+    );
+  }
 
   const labels = dryRun ? null : ensureLabelsExist_();
   const processedMap = loadProcessedMap_();
 
-  // 0. Automatyczna archiwizacja wszystkich pozostałych maili z Odebranych (poza własnymi raportami)
-  if (!dryRun && CONFIG.AUTO_ARCHIVE_ALL_INBOX) {
-    archiveAllInboxThreads_();
+  // 1. Pobierz wyłącznie nieobsłużone wątki (bez etykiety AI-Triage/* lub z nową odpowiedzią)
+  const fetchResult = fetchUnprocessedThreads_(processedMap, dateWindow, dryRun);
+  const candidates = fetchResult.items;
+  const skippedBlacklisted = fetchResult.skippedBlacklisted;
+
+  if (!dryRun && fetchResult.processedMapDirty) {
+    saveProcessedMap_(processedMap);
   }
 
-  // 1. Pobierz wyłącznie dzisiejsze, nieprzetworzone jeszcze wiadomości (zarówno z Inbox, jak i zarchiwizowane)
-  const candidates = fetchTodaysUnprocessedThreads_(processedMap, startTime);
-  Logger.log('Znaleziono dzisiejszych nieprzetworzonych wątków do oceny: %s', candidates.length);
+  Logger.log(
+    'Znaleziono nieobsłużonych wątków do oceny: %s (pominięto z czarnej listy: %s)',
+    candidates.length,
+    skippedBlacklisted
+  );
 
   if (candidates.length === 0) {
-    Logger.log('Brak nieprzetworzonych maili z dzisiaj — raport nie jest wysyłany. Koniec.');
-    return;
+    if (!dryRun && CONFIG.AUTO_ARCHIVE_ALL_INBOX) {
+      archiveAllInboxThreads_({});
+    }
+    if (!CONFIG.SEND_EMPTY_SUMMARY) {
+      Logger.log('Brak nowych nieobsłużonych maili od %s — raport nie jest wysyłany. Koniec.', dateWindow.effectiveStartIso);
+      return;
+    }
   }
 
-  const importantItems = [];
-  const worthCheckingItems = [];
-  const otherItems = [];
+  // Koszyki na sekcje widoczne + ciche
+  const sectionBuckets = {};
+  REPORT_SECTIONS.forEach(function (sec) {
+    sectionBuckets[sec.key] = [];
+  });
+  const silentLinkedInItems = [];
+  const silentIgnoredItems = [];
+  const allEntries = [];
+  const failedThreadIds = {};
   let lastUsedModel = CONFIG.GEMINI_MODELS[0];
 
-  // 1. Klasyfikacja paczkami przez Gemini AI (z retry + fallback modeli przy 503/429)
+  // 2. Klasyfikacja paczkami przez Gemini AI + generowanie propozycji odpowiedzi
   for (let i = 0; i < candidates.length; i += CONFIG.BATCH_SIZE) {
     const batch = candidates.slice(i, i + CONFIG.BATCH_SIZE);
     const batchResult = classifyBatchWithGemini_(batch, apiKey);
@@ -264,57 +470,82 @@ function executeTriage_(options) {
     }
 
     batch.forEach(function (item) {
+      const isElektrimont = isElektrimontEmail_(item);
       const isVip = isVipSender_(item.from);
       const decision = decisions[item.threadId];
 
-      // Fail-safe: jeśli API zawiodło i nie ma decyzji, NIE archiwizuj maila
+      // Fail-safe: jeśli API zawiodło, NIE etykietuj i NIE archiwizuj maila
       if (!decision) {
-        importantItems.push({
+        failedThreadIds[item.threadId] = true;
+        const failSection = isElektrimont ? 'IMPORTANT_ELEKTRIMONT' : 'IMPORTANT_OTHER';
+        const failEntry = {
           item: item,
-          tier: 'IMPORTANT',
-          category: isVip ? 'VIP' : 'Błąd API (zostaje w Inbox)',
-          summary: 'Chwilowy brak odpowiedzi AI — wiadomość pozostawiona w Odebranych do ponownej oceny.',
+          section: failSection,
+          actionTag: 'Błąd API',
+          summary: 'Chwilowy brak odpowiedzi AI — wiadomość pozostawiona bez etykiety do ponownej oceny.',
+          suggestedReply: '',
           skipArchive: true
-        });
+        };
+        sectionBuckets[failSection].push(failEntry);
+        allEntries.push(failEntry);
         return;
       }
 
-      // Nadawcy VIP zawsze wymuszają najwyższą sekcję ISTOTNE WIADOMOŚCI
-      const tier = isVip ? 'IMPORTANT' : normalizeTier_(decision.tier);
+      let section = normalizeSection_(decision.section);
+
+      // Twarda reguła dla @elektrimont.pl -> zawsze Istotne / Elektrimont Sp. z o.o.
+      if (isElektrimont) {
+        section = 'IMPORTANT_ELEKTRIMONT';
+      } else if (isVip && section.indexOf('IMPORTANT_') !== 0) {
+        section = 'IMPORTANT_OTHER';
+      }
+
+      const summaryText = (decision.summary || item.subject || '').trim();
+      const isSilentSection = section === 'SILENT_LINKEDIN_POST' || section === 'SILENT_IGNORE';
+      const rawAiReply = cleanSuggestedReply_(decision.suggested_reply);
+      const finalReply = isSilentSection
+        ? ''
+        : ensureSuggestedReply_(rawAiReply, section, item, summaryText);
+
       const entry = {
         item: item,
-        tier: tier,
-        category: decision.category || defaultCategoryForTier_(tier),
-        summary: decision.summary || item.subject,
+        section: section,
+        actionTag: cleanActionTag_(decision.action_tag),
+        summary: summaryText,
+        suggestedReply: finalReply,
+        replyFromAi: Boolean(rawAiReply),
         skipArchive: false
       };
 
-      if (tier === 'IMPORTANT') {
-        importantItems.push(entry);
-      } else if (tier === 'WORTH_CHECKING') {
-        worthCheckingItems.push(entry);
+      allEntries.push(entry);
+
+      if (section === 'SILENT_LINKEDIN_POST') {
+        silentLinkedInItems.push(entry);
+      } else if (section === 'SILENT_IGNORE') {
+        silentIgnoredItems.push(entry);
+      } else if (sectionBuckets[section]) {
+        sectionBuckets[section].push(entry);
       } else {
-        otherItems.push(entry);
+        sectionBuckets['CURRENT_OTHER'].push(entry);
       }
     });
   }
 
-  // 2. Archiwizacja WSZYSTKICH poprawnie ocenionych maili + etykiety (poza dryRun)
+  // 3. Etykietowanie i archiwizacja ocenionych maili (poza dryRun)
   let archivedCount = 0;
   if (!dryRun) {
-    const allEntries = importantItems.concat(worthCheckingItems, otherItems);
     allEntries.forEach(function (entry) {
       if (entry.skipArchive) {
-        return; // Fail-safe przy awarii API
+        return; // Fail-safe przy awarii API — zostaje w Odebranych bez etykiety
       }
       try {
         const thread = entry.item.thread;
-        if (entry.tier === 'IMPORTANT') {
-          thread.addLabel(labels.important);
-        } else if (entry.tier === 'WORTH_CHECKING') {
-          thread.addLabel(labels.worthChecking);
-        } else {
-          thread.addLabel(labels.other);
+        const targetLabel = resolveTriageLabelForSection_(entry.section, labels);
+        applyExclusiveTriageLabel_(thread, targetLabel);
+
+        // Powiadomienia LinkedIn o postach/artykułach dostają dodatkowo etykietę `LinkedIn`
+        if (entry.section === 'SILENT_LINKEDIN_POST' && labels.linkedin) {
+          thread.addLabel(labels.linkedin);
         }
 
         if (CONFIG.MARK_ARCHIVED_AS_READ) {
@@ -324,42 +555,138 @@ function executeTriage_(options) {
         processedMap[entry.item.threadId] = entry.item.lastMessageId;
         archivedCount++;
       } catch (err) {
-        Logger.log('Błąd archiwizacji wątku %s: %s', entry.item.threadId, err.message);
+        Logger.log('Błąd etykietowania/archiwizacji wątku %s: %s', entry.item.threadId, err.message);
       }
     });
 
     saveProcessedMap_(processedMap);
+
+    // 4. Inbox Zero: archiwizuj pozostałe wątki w Odebranych (poza raportami i fail-safe)
+    if (CONFIG.AUTO_ARCHIVE_ALL_INBOX) {
+      archiveAllInboxThreads_(failedThreadIds);
+    }
   }
 
-  // 3. Wysłanie skondensowanego raportu HTML
+  // Policzenie statystyk widocznych sekcji
+  const counts = countReportGroups_(sectionBuckets);
+
+  // Jeśli wszystkie maile trafiły wyłącznie do cichej archiwizacji (LinkedIn posty / szum) -> nie wysyłaj pustego raportu
+  if (counts.visibleTotal === 0 && !dryRun && !CONFIG.SEND_EMPTY_SUMMARY) {
+    Logger.log(
+      '=== Koniec Gmail AI Triage v3.2: brak pozycji do raportu (LinkedIn posty=%s, pominięte=%s, czarnaLista=%s, zarchiwizowano=%s) ===',
+      silentLinkedInItems.length,
+      silentIgnoredItems.length,
+      skippedBlacklisted,
+      archivedCount
+    );
+    return;
+  }
+
+  const aiReplyCount = allEntries.filter(function (e) {
+    return e.section !== 'SILENT_LINKEDIN_POST' && e.section !== 'SILENT_IGNORE' && e.replyFromAi;
+  }).length;
+
+  // 5. Wysłanie kompaktowego, tabelarycznego raportu HTML
   sendSummaryEmail_({
-    importantItems: importantItems,
-    worthCheckingItems: worthCheckingItems,
-    otherItems: otherItems,
+    sectionBuckets: sectionBuckets,
+    counts: counts,
+    silentLinkedInCount: silentLinkedInItems.length,
+    silentIgnoredCount: silentIgnoredItems.length,
+    skippedBlacklisted: skippedBlacklisted,
+    effectiveStartIso: dateWindow.effectiveStartIso,
     dryRun: dryRun,
     runDate: startTime,
     modelUsed: lastUsedModel
   });
 
   Logger.log(
-    '=== Koniec Gmail AI Triage: istotne=%s, warto=%s, pozostale=%s, zarchiwizowano=%s (dryRun=%s) ===',
-    importantItems.length,
-    worthCheckingItems.length,
-    otherItems.length,
+    '=== Koniec Gmail AI Triage v3.2: istotne=%s, biezace=%s, doWiad=%s, propozycjeOdpAI=%s/%s, linkedinPosty=%s, pominiete=%s, czarnaLista=%s, zarchiwizowano=%s (dryRun=%s) ===',
+    counts.important,
+    counts.current,
+    counts.fyi,
+    aiReplyCount,
+    counts.visibleTotal,
+    silentLinkedInItems.length,
+    silentIgnoredItems.length,
+    skippedBlacklisted,
     archivedCount,
     dryRun
   );
 }
 
+function resolveTriageLabelForSection_(section, labels) {
+  if (section.indexOf('IMPORTANT_') === 0) return labels.important;
+  if (section.indexOf('CURRENT_') === 0) return labels.current;
+  if (section === 'FYI_WORTH_KNOWING') return labels.fyi;
+  return labels.silent;
+}
+
+function countReportGroups_(sectionBuckets) {
+  let important = 0;
+  let current = 0;
+  let fyi = 0;
+
+  REPORT_SECTIONS.forEach(function (sec) {
+    const len = (sectionBuckets[sec.key] || []).length;
+    if (sec.group === 'IMPORTANT') important += len;
+    else if (sec.group === 'CURRENT') current += len;
+    else fyi += len;
+  });
+
+  return {
+    important: important,
+    current: current,
+    fyi: fyi,
+    visibleTotal: important + current + fyi
+  };
+}
+
 // ============================================================================
-// POBIERANIE WIADOMOŚCI Z GMAIL I AUTO-ARCHIWIZACJA SKRZYNKI
+// POBIERANIE NIEOBSŁUŻONYCH WIADOMOŚCI (ETYKIETY + DATA STARTU + NOWE ODPOWIEDZI)
 // ============================================================================
 
 /**
- * Automatycznie archiwizuje wszystkie wątki znajdujące się w Odebranych (Inbox),
- * z wyjątkiem własnych raportów `[Gmail AI Triage]` (oraz opcjonalnie gwiazdkowanych).
+ * Wyznacza aktywną datę graniczną (YYYY-MM-DD w strefie TIMEZONE):
+ * - Przy pierwszym uruchomieniu produkcyjnym zapisuje dzisiejszą datę (`GMAIL_AI_TRIAGE_START_DATE`),
+ *   dzięki czemu na start pomija wczorajsze i starsze nieoznaczone maile.
+ * - Od kolejnego dnia wyłapuje też nieobsłużone maile z poprzedniego wieczora (do MAX_LOOKBACK_DAYS).
  */
-function archiveAllInboxThreads_() {
+function resolveEffectiveStartWindow_(nowDate, dryRun) {
+  const props = PropertiesService.getScriptProperties();
+  const todayIso = Utilities.formatDate(nowDate, CONFIG.TIMEZONE, 'yyyy-MM-dd');
+  const configStartIso = normalizeIsoDate_(CONFIG.START_DATE);
+  let startDateIso = configStartIso || normalizeIsoDate_(props.getProperty(PROP_KEYS.START_DATE));
+
+  if (!startDateIso) {
+    startDateIso = todayIso;
+    if (!dryRun) {
+      props.setProperty(PROP_KEYS.START_DATE, startDateIso);
+      Logger.log('Pierwsze uruchomienie — zapisano automatyczną datę startu raportu: %s', startDateIso);
+    }
+  }
+
+  const lookbackDays = Math.max(1, Number(CONFIG.MAX_LOOKBACK_DAYS) || 7);
+  const lookbackDate = new Date(nowDate.getTime() - lookbackDays * 24 * 60 * 60 * 1000);
+  const lookbackIso = Utilities.formatDate(lookbackDate, CONFIG.TIMEZONE, 'yyyy-MM-dd');
+  const effectiveStartIso = startDateIso > lookbackIso ? startDateIso : lookbackIso;
+
+  const searchAfterDate = shiftIsoDateByDays_(effectiveStartIso, -1);
+  const gmailAfterToken = searchAfterDate.replace(/-/g, '/');
+
+  return {
+    todayIso: todayIso,
+    startDateIso: startDateIso,
+    effectiveStartIso: effectiveStartIso,
+    gmailAfterToken: gmailAfterToken
+  };
+}
+
+/**
+ * Automatycznie archiwizuje wątki w Odebranych (Inbox), z wyjątkiem własnych raportów
+ * oraz wątków w `skipThreadIds` (fail-safe przy awarii API).
+ */
+function archiveAllInboxThreads_(skipThreadIds) {
+  const skipMap = skipThreadIds || {};
   const queryParts = ['in:inbox'];
   if (CONFIG.SKIP_STARRED) {
     queryParts.push('-is:starred');
@@ -369,9 +696,13 @@ function archiveAllInboxThreads_() {
   let archived = 0;
 
   inboxThreads.forEach(function (thread) {
+    const threadId = thread.getId();
+    if (skipMap[threadId]) {
+      return;
+    }
     const subject = thread.getFirstMessageSubject() || '';
     if (subject.indexOf(CONFIG.SUMMARY_SUBJECT_PREFIX) === 0) {
-      return; // Własne raporty zostają w Odebranych
+      return;
     }
     try {
       if (CONFIG.MARK_ARCHIVED_AS_READ) {
@@ -380,147 +711,195 @@ function archiveAllInboxThreads_() {
       thread.moveToArchive();
       archived++;
     } catch (err) {
-      Logger.log('Błąd auto-archiwizacji wątku %s: %s', thread.getId(), err.message);
+      Logger.log('Błąd auto-archiwizacji wątku %s: %s', threadId, err.message);
     }
   });
 
   if (archived > 0) {
-    Logger.log('Automatycznie zarchiwizowano wątków z Odebranych: %s', archived);
+    Logger.log('Automatycznie zarchiwizowano pozostałych wątków z Odebranych: %s', archived);
   }
 }
 
 /**
- * Pobiera wyłącznie DZISIEJSZE (wg CONFIG.TIMEZONE) nieprzetworzone jeszcze wątki
- * z całej skrzynki (niezależnie od tego, czy są w Odebranych, czy już zarchiwizowane).
- * Pomija Kosz, Spam, Szkice, czyste wiadomości wysłane przez użytkownika oraz własne raporty.
- *
- * @param {Object<string, string>} processedMap
- * @param {Date} nowDate
- * @returns {Array<Object>}
+ * Pobiera wyłącznie nieobsłużone wątki od daty startu (bez etykiet AI-Triage/*
+ * lub z nową odpowiedzią od nadawcy), z pominięciem czarnej listy.
  */
-function fetchTodaysUnprocessedThreads_(processedMap, nowDate) {
-  const todayIso = Utilities.formatDate(nowDate, CONFIG.TIMEZONE, 'yyyy-MM-dd');
-
-  // Szukamy z zapasem newer_than:2d, a dokładną granicę "dzisiaj" (00:00-23:59 Europe/Warsaw)
-  // weryfikujemy precyzyjnie po dacie ostatniej wiadomości w JS (bez błędów strefy czasowej Gmaila).
-  const query = 'newer_than:2d -in:trash -in:spam -in:drafts';
-  const threads = GmailApp.search(query, 0, CONFIG.MAX_THREADS_PER_RUN);
-  const myEmail = Session.getActiveUser().getEmail().toLowerCase();
+function fetchUnprocessedThreads_(processedMap, dateWindow, dryRun) {
+  const query = 'after:' + dateWindow.gmailAfterToken + ' -in:trash -in:spam -in:drafts';
+  const myEmail = getOwnerEmail_();
   const blacklist = getCombinedBlacklist_();
-  let skippedBlacklisted = 0;
+  const maxCandidates = Math.max(1, Number(CONFIG.MAX_THREADS_PER_RUN) || 50);
+  const maxScan = Math.max(maxCandidates, Number(CONFIG.MAX_SCAN_THREADS) || 250);
+  const pageSize = 100;
+
   const results = [];
+  let skippedBlacklisted = 0;
+  let processedMapDirty = false;
+  let scanned = 0;
 
-  threads.forEach(function (thread) {
-    const threadId = thread.getId();
-    const subject = thread.getFirstMessageSubject() || '(brak tematu)';
-
-    // Pomijamy własne maile z raportami tego skryptu
-    if (subject.indexOf(CONFIG.SUMMARY_SUBJECT_PREFIX) === 0) {
-      return;
+  for (let start = 0; start < maxScan && results.length < maxCandidates; start += pageSize) {
+    const batchLimit = Math.min(pageSize, maxScan - start);
+    const threads = GmailApp.search(query, start, batchLimit);
+    if (!threads || threads.length === 0) {
+      break;
     }
 
-    const messages = thread.getMessages();
-    if (!messages || messages.length === 0) {
-      return;
-    }
+    for (let i = 0; i < threads.length && results.length < maxCandidates; i++) {
+      scanned++;
+      const thread = threads[i];
+      const threadId = thread.getId();
+      const subject = thread.getFirstMessageSubject() || '(brak tematu)';
 
-    const lastMsg = messages[messages.length - 1];
-    const lastMessageId = lastMsg.getId();
-
-    // Filtr: tylko maile z DZISIAJ w lokalnej strefie czasowej
-    if (CONFIG.ONLY_TODAY) {
-      const msgDateIso = Utilities.formatDate(lastMsg.getDate(), CONFIG.TIMEZONE, 'yyyy-MM-dd');
-      if (msgDateIso !== todayIso) {
-        return;
+      if (subject.indexOf(CONFIG.SUMMARY_SUBJECT_PREFIX) === 0) {
+        continue;
       }
+
+      const messages = thread.getMessages();
+      if (!messages || messages.length === 0) {
+        continue;
+      }
+
+      const lastMsg = messages[messages.length - 1];
+      const lastMessageId = lastMsg.getId();
+      const msgDate = lastMsg.getDate();
+      const msgDateIso = Utilities.formatDate(msgDate, CONFIG.TIMEZONE, 'yyyy-MM-dd');
+
+      if (msgDateIso < dateWindow.effectiveStartIso) {
+        continue;
+      }
+
+      const hasLabel = hasTriageLabel_(thread);
+      const knownLastId = processedMap[threadId];
+      let isNewReply = false;
+
+      if (hasLabel) {
+        const hasNewReply = Boolean(
+          CONFIG.REPROCESS_ON_NEW_REPLY && knownLastId && knownLastId !== lastMessageId
+        );
+        if (!hasNewReply) {
+          if (!dryRun && !knownLastId) {
+            processedMap[threadId] = lastMessageId;
+            processedMapDirty = true;
+          }
+          continue;
+        }
+        isNewReply = true;
+      }
+
+      const fromRaw = lastMsg.getFrom() || '';
+      const senderInfo = parseSender_(fromRaw);
+      const replyToRaw = (typeof lastMsg.getReplyTo === 'function' ? lastMsg.getReplyTo() : '') || '';
+      const replyToInfo = parseSender_(replyToRaw || fromRaw);
+      const to = lastMsg.getTo() || '';
+      const cc = lastMsg.getCc() || '';
+      const isDirectToMe = Boolean(myEmail && to.toLowerCase().indexOf(myEmail) !== -1);
+
+      if (myEmail && senderInfo.email.toLowerCase() === myEmail && !isDirectToMe) {
+        if (!dryRun && hasLabel && knownLastId !== lastMessageId) {
+          processedMap[threadId] = lastMessageId;
+          processedMapDirty = true;
+        }
+        continue;
+      }
+
+      if (isBlacklistedSender_(fromRaw, senderInfo.email, blacklist)) {
+        skippedBlacklisted++;
+        continue;
+      }
+
+      const rawBody = lastMsg.getPlainBody() || '';
+      const cleanBody = rawBody
+        .replace(/\r\n/g, '\n')
+        .replace(/[ \t]+/g, ' ')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim()
+        .slice(0, CONFIG.MAX_BODY_CHARS);
+
+      const senderDomain = senderInfo.email.indexOf('@') !== -1
+        ? '@' + senderInfo.email.split('@')[1].toLowerCase()
+        : '';
+
+      results.push({
+        thread: thread,
+        threadId: threadId,
+        lastMessageId: lastMessageId,
+        messageCount: messages.length,
+        isNewReply: isNewReply,
+        subject: subject,
+        from: fromRaw,
+        senderName: senderInfo.name,
+        senderEmail: senderInfo.email,
+        replyToEmail: replyToInfo.email || senderInfo.email,
+        senderDomain: senderDomain,
+        to: to,
+        cc: cc,
+        isDirectToMe: isDirectToMe,
+        date: msgDate,
+        dateShort: Utilities.formatDate(msgDate, CONFIG.TIMEZONE, 'dd.MM HH:mm'),
+        snippet: cleanBody,
+        gmailUrl: 'https://mail.google.com/mail/u/0/#all/' + threadId
+      });
     }
 
-    // Jeśli wątek był już oceniany i nie pojawiła się w nim żadna nowsza wiadomość -> pomiń
-    if (processedMap[threadId] === lastMessageId) {
-      return;
+    if (threads.length < batchLimit) {
+      break;
     }
+  }
 
-    const fromRaw = lastMsg.getFrom() || '';
-    const senderInfo = parseSender_(fromRaw);
-    const to = lastMsg.getTo() || '';
-    const cc = lastMsg.getCc() || '';
-    const isDirectToMe = to.toLowerCase().indexOf(myEmail) !== -1;
+  Logger.log('Przeskanowano wątków Gmail: %s (zapytanie: %s)', scanned, query);
+  return {
+    items: results,
+    skippedBlacklisted: skippedBlacklisted,
+    processedMapDirty: processedMapDirty
+  };
+}
 
-    // Pomijamy czyste maile wysłane przez użytkownika do innych osób (nieadresowane do siebie)
-    if (senderInfo.email.toLowerCase() === myEmail && !isDirectToMe) {
-      return;
+function hasTriageLabel_(thread) {
+  const labels = thread.getLabels() || [];
+  const parent = CONFIG.LABELS.PARENT;
+  const prefix = parent + '/';
+  return labels.some(function (lbl) {
+    const name = lbl.getName();
+    return name === parent || name.indexOf(prefix) === 0;
+  });
+}
+
+function applyExclusiveTriageLabel_(thread, targetLabel) {
+  const targetName = targetLabel.getName();
+  const prefix = CONFIG.LABELS.PARENT + '/';
+  const existing = thread.getLabels() || [];
+
+  existing.forEach(function (lbl) {
+    const name = lbl.getName();
+    if (name.indexOf(prefix) === 0 && name !== targetName) {
+      thread.removeLabel(lbl);
     }
-
-    // Pomijamy nadawców i domeny z czarnej listy triage (np. @stomatologiapark.pl)
-    if (isBlacklistedSender_(fromRaw, senderInfo.email, blacklist)) {
-      skippedBlacklisted++;
-      return;
-    }
-
-    const date = lastMsg.getDate();
-    const rawBody = lastMsg.getPlainBody() || '';
-    const cleanBody = rawBody
-      .replace(/\r\n/g, '\n')
-      .replace(/[ \t]+/g, ' ')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim()
-      .slice(0, CONFIG.MAX_BODY_CHARS);
-
-    const replySubject = /^re:/i.test(subject) ? subject : 'Re: ' + subject;
-    const composeUrl = senderInfo.email
-      ? 'https://mail.google.com/mail/u/0/?view=cm&fs=1&to=' +
-        encodeURIComponent(senderInfo.email) +
-        '&su=' +
-        encodeURIComponent(replySubject)
-      : 'https://mail.google.com/mail/u/0/?view=cm&fs=1';
-
-    const senderDomain = senderInfo.email.indexOf('@') !== -1
-      ? '@' + senderInfo.email.split('@')[1].toLowerCase()
-      : '';
-
-    results.push({
-      thread: thread,
-      threadId: threadId,
-      lastMessageId: lastMessageId,
-      messageCount: messages.length,
-      subject: subject,
-      from: fromRaw,
-      senderName: senderInfo.name,
-      senderEmail: senderInfo.email,
-      senderDomain: senderDomain,
-      to: to,
-      cc: cc,
-      isDirectToMe: isDirectToMe,
-      date: date,
-      dateShort: Utilities.formatDate(date, CONFIG.TIMEZONE, 'dd.MM HH:mm'),
-      snippet: cleanBody,
-      // Link #all/<threadId> zawsze otwiera zarchiwizowany wątek w Gmail
-      gmailUrl: 'https://mail.google.com/mail/u/0/#all/' + threadId,
-      composeUrl: composeUrl
-    });
   });
 
-  if (skippedBlacklisted > 0) {
-    Logger.log('Pominięto wątków z czarnej listy triage: %s', skippedBlacklisted);
-  }
-
-  return results;
+  thread.addLabel(targetLabel);
 }
 
-/**
- * Wyciąga czytelne imię/nazwę nadawcy oraz czysty adres email z nagłówka From.
- */
 function parseSender_(fromHeader) {
   const raw = (fromHeader || '').trim();
-  const match = raw.match(/^(.*?)\s*<([^>]+)>$/);
-  if (match) {
-    const name = match[1].replace(/^["']|["']$/g, '').trim();
-    const email = match[2].trim();
+  const angleMatch = raw.match(/^(.*?)<([^>@\s]+@[^>\s]+)>/);
+  if (angleMatch) {
+    const name = angleMatch[1].replace(/^[\s"']+|[\s"']+$/g, '').trim();
+    const email = angleMatch[2].trim();
     return { name: name || email, email: email };
   }
   const emailMatch = raw.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
   const email = emailMatch ? emailMatch[0] : '';
-  return { name: raw || email || '(nieznany)', email: email };
+  const cleanName = email ? raw.replace(email, '').replace(/[<>"]/g, '').trim() : raw;
+  return { name: cleanName || email || '(nieznany)', email: email };
+}
+
+function isElektrimontEmail_(item) {
+  const domains = CONFIG.ELEKTRIMONT_DOMAINS || ['@elektrimont.pl'];
+  const haystack = [item.from, item.senderEmail, item.to, item.cc].join(' ').toLowerCase();
+  return domains.some(function (dom) {
+    const clean = String(dom || '').trim().toLowerCase();
+    return clean.length > 1 && haystack.indexOf(clean) !== -1;
+  });
 }
 
 function isVipSender_(fromHeader) {
@@ -534,13 +913,21 @@ function isVipSender_(fromHeader) {
   });
 }
 
+function getOwnerEmail_() {
+  return (
+    Session.getEffectiveUser().getEmail() ||
+    Session.getActiveUser().getEmail() ||
+    ''
+  ).toLowerCase().trim();
+}
+
 // ============================================================================
-// INTEGRACJA Z GEMINI API (INTERACTIONS API + RETRY + MODEL FALLBACK)
+// INTEGRACJA Z GEMINI API (SEKCJE TEMATYCZNE + GOTOWA PROPOZYCJA ODPOWIEDZI)
 // ============================================================================
 
 /**
  * Klasyfikuje paczkę wątków email w jednym wywołaniu Gemini API.
- * Zwraca { decisions: { [threadId]: { tier, category, summary } }, modelUsed: string }.
+ * Zwraca { decisions: { [threadId]: { section, action_tag, summary, suggested_reply } }, modelUsed: string }.
  */
 function classifyBatchWithGemini_(batch, apiKey) {
   const systemInstruction = buildSystemPrompt_();
@@ -549,8 +936,11 @@ function classifyBatchWithGemini_(batch, apiKey) {
     return {
       thread_id: item.threadId,
       from: item.from,
+      to: item.to,
+      cc: item.cc,
       direct_to_user: item.isDirectToMe,
       messages_in_thread: item.messageCount,
+      is_new_reply: item.isNewReply,
       date: item.dateShort,
       subject: item.subject,
       body_excerpt: item.snippet
@@ -558,8 +948,9 @@ function classifyBatchWithGemini_(batch, apiKey) {
   });
 
   const userPrompt =
-    'Sklasyfikuj poniższe wiadomości email do jednej z 3 sekcji (IMPORTANT, WORTH_CHECKING, OTHER_ARCHIVED) ' +
-    'i napisz bardzo zwięzłe 1-2 zdaniowe podsumowanie po polsku. Zwróć wyłącznie JSON zgodny ze schematem.\n\n' +
+    'Sklasyfikuj poniższe wiadomości email do dokładnej sekcji (`section`), wyciągnij krótki konkret (`action_tag` jeśli istnieje), ' +
+    'napisz jedno zwięzłe zdanie podsumowania po polsku (`summary`) oraz OBOWIĄZKOWO przygotuj gotową, uprzejmą propozycję odpowiedzi (`suggested_reply`) ' +
+    'dla KAŻDEJ widocznej sekcji (wszystkie IMPORTANT_*, CURRENT_* i FYI_WORTH_KNOWING). Zwróć wyłącznie JSON zgodny ze schematem.\n\n' +
     JSON.stringify(payloadEmails, null, 2);
 
   const responseSchema = {
@@ -574,24 +965,41 @@ function classifyBatchWithGemini_(batch, apiKey) {
               type: 'string',
               description: 'Dokładne thread_id z danych wejściowych.'
             },
-            tier: {
+            section: {
               type: 'string',
-              enum: ['IMPORTANT', 'WORTH_CHECKING', 'OTHER_ARCHIVED'],
-              description:
-                'IMPORTANT = istotne sprawy wymagające uwagi/reakcji; WORTH_CHECKING = warto zobaczyć (dostawy, zakupy, ciekawe/przydatne informacje); OTHER_ARCHIVED = pozostałe (promocje, marketing, newsy, regulaminy, social media).'
+              enum: [
+                'IMPORTANT_ADA_MAJA',
+                'IMPORTANT_ELEKTRIMONT',
+                'IMPORTANT_FINANCE',
+                'IMPORTANT_LINKEDIN_DM',
+                'IMPORTANT_OTHER',
+                'CURRENT_CALENDAR',
+                'CURRENT_SHOPPING',
+                'CURRENT_COURIER',
+                'CURRENT_OTHER',
+                'FYI_WORTH_KNOWING',
+                'SILENT_LINKEDIN_POST',
+                'SILENT_IGNORE'
+              ],
+              description: 'Dokładny kod sekcji raportu lub cichej archiwizacji.'
             },
-            category: {
+            action_tag: {
               type: 'string',
               description:
-                'Bardzo krótka polska etykieta (1-2 słowa), np.: Przedszkole, Rodzina, Biznes, Urząd, Bank, Zdrowie, Dostawa, Zakupy, Newsletter, Promocja, Regulamin, Systemowe.'
+                'Opcjonalny bardzo krótki konkret (maks. 22 znaki), np. "do 14:00", "420 zł", "kod 482910", "10.12 17:00" — lub "" jeśli brak.'
             },
             summary: {
               type: 'string',
               description:
-                'Maksymalnie skondensowane podsumowanie w 1-2 krótkich zdaniach po polsku (konkret: o co chodzi i czy trzeba coś zrobić, maks. 180 znaków).'
+                'Jedno krótkie, konkretne zdanie po polsku (maks. 140 znaków): o co chodzi i czy trzeba coś zrobić.'
+            },
+            suggested_reply: {
+              type: 'string',
+              description:
+                'WYMAGANA dla wszystkich widocznych sekcji (IMPORTANT_*, CURRENT_*, FYI_WORTH_KNOWING): krótka, naturalna, gotowa odpowiedź (2-4 zdania, maks. 320 znaków) dopasowana do treści i języka maila, zakończona "Pozdrawiam,\\nRoman". Puste "" wolno zwrócić WYŁĄCZNIE dla SILENT_LINKEDIN_POST i SILENT_IGNORE.'
             }
           },
-          required: ['thread_id', 'tier', 'category', 'summary']
+          required: ['thread_id', 'section', 'action_tag', 'summary', 'suggested_reply']
         }
       }
     },
@@ -692,50 +1100,123 @@ function classifyBatchWithGemini_(batch, apiKey) {
 }
 
 function buildSystemPrompt_() {
-  return [
-    'Jesteś precyzyjnym asystentem triage dla skrzynki Gmail użytkownika (Roman Pindela).',
-    'Wszystkie maile są automatycznie archiwizowane (Inbox Zero), a użytkownik czyta wyłącznie Twój skondensowany raport podzielony na 3 sekcje.',
+  const lines = [
+    'Jesteś precyzyjnym asystentem triage dla skrzynki Gmail (Inbox Zero).',
+    'Przypisz każdą wiadomość do dokładnie jednej z poniższych sekcji (`section`):',
     '',
-    'Przypisz każdy mail do jednej z 3 sekcji (`tier`):',
+    '=== SEKCJE ISTOTNE (wysoki priorytet) ===',
+    '1. `IMPORTANT_ADA_MAJA` — Sprawy dotyczące córek: Ada (Adrianna) i Maja (przedszkole, szkoła, żłobek, nauka, e-Dziennik, zajęcia dodatkowe, zebrania, logopeda/pedagog, opieka/zdrowie dzieci).',
+    '2. `IMPORTANT_ELEKTRIMONT` — Wszystkie wiadomości dotyczące firmy Elektrimont Sp. z o.o. (adresy @elektrimont.pl oraz korespondencja służbowa/kontrahenci w sprawach Elektrimont).',
+    '3. `IMPORTANT_FINANCE` — Rozliczenia, ZUS, urząd skarbowy, podatki, księgowość, dane do wpłat, numery kont, rachunki i faktury do opłacenia, ważne komunikaty bankowe i alerty bezpieczeństwa (NIE zwykłe paragony ze sklepów i NIE marketing bankowy).',
+    '4. `IMPORTANT_LINKEDIN_DM` — WYŁĄCZNIE bezpośrednie wiadomości prywatne (DM, InMail, odpowiedź w rozmowie) od konkretnej osoby na LinkedIn (np. "wysłał(a) Ci wiadomość", "sent you a message", "replied to your message").',
+    '5. `IMPORTANT_OTHER` — Inne realnie ważne, pilne lub bezpośrednie wiadomości 1-na-1 wymagające uwagi/decyzji (np. rodzina, lekarz, wyniki badań, urzędy, ważne ustalenia).',
     '',
-    '1. `IMPORTANT` (ISTOTNE WIADOMOŚCI — najwyższy priorytet, góra raportu):',
-    '   - Rodzina i prywatne: Aneta, rodzina, dzieci (Adrianna, Maja), przedszkole, szkoła, zajęcia dodatkowe.',
-    '   - Bezpośrednia korespondencja od konkretnej osoby (1-na-1), odpowiedzi w aktywnych wątkach, pytania wymagające decyzji lub odpowiedzi.',
-    '   - Biznes i współprace: oferty współpracy, klienci, projekty, umowy, faktury B2B do opłacenia.',
-    '   - Instytucje i finanse: urzędy (ePUAP, mObywatel, ZUS, US, podatki), ważne komunikaty bankowe (alerty bezpieczeństwa, blokady, umowy — NIE marketing), lekarze/wyniki badań/wizyty, rachunki z terminem płatności, kody 2FA i alerty logowania.',
-    '   - W razie wątpliwości między IMPORTANT a WORTH_CHECKING wybierz IMPORTANT.',
+    '=== SEKCJE BIEŻĄCE (średni priorytet) ===',
+    '6. `CURRENT_CALENDAR` — Powiadomienia, zaproszenia, zmiany terminów i przypomnienia z kalendarza (Google Calendar i inne kalendarze).',
+    '7. `CURRENT_SHOPPING` — WYŁĄCZNIE informacje ze sklepów internetowych (Allegro, Amazon, Temu, AliExpress i inne sklepy): potwierdzenia złożenia lub opłacenia zamówienia, faktury/paragony/rachunki zakupowe, zwroty i reklamacje ze sklepów. (Statusy dostaw i przesyłek kieruj do `CURRENT_COURIER`!).',
+    '8. `CURRENT_COURIER` — Informacje o przesyłkach, dostawach i kurierach: DPD, GLS, InPost / Paczkomat, DHL, Allegro One / Allegro One Box, Orlen Paczka, Poczta Polska, UPS, FedEx — przesyłka nadana, „w drodze”, „w doręczeniu”, „gotowa do odbioru”, kod odbioru, awizo, zmiana terminu doręczenia (również powiadomienia ze sklepu dotyczące wyłącznie transportu/dostawy paczki).',
+    '9. `CURRENT_OTHER` — Inne użyteczne sprawy bieżące o średnim priorytecie (np. rezerwacje, bilety, ważne aktualizacje usług).',
     '',
-    '2. `WORTH_CHECKING` (WARTO ZOBACZYĆ — środek raportu):',
-    '   - Statusy przesyłek i dostaw (InPost, Paczkomat, DPD, DHL, kurier — np. paczka czeka do odbioru).',
-    '   - Potwierdzenia zakupów i zamówień e-commerce (Allegro, Amazon, sklepy) oraz paragony/faktury zakupowe.',
-    '   - Wartościowe aktualizacje usług, zaproszenia na wydarzenia, ciekawe branżowe newslettery/raporty.',
+    '=== DO WIADOMOŚCI (tylko warte uwagi!) ===',
+    '10. `FYI_WORTH_KNOWING` — WYŁĄCZNIE istotne zmiany polityk, regulaminów, cenników lub warunków korzystania z ważnych usług, na które naprawdę warto rzucić okiem.',
     '',
-    '3. `OTHER_ARCHIVED` (ZARCHIWIZOWANE POZOSTAŁE SPRAWY — dół raportu):',
-    '   - Promocje, rabaty, wyprzedaże, kody zniżkowe, masowy marketing i reklamy.',
-    '   - Ogólne newsy, powiadomienia z social mediów, prośby o ocenę zakupu.',
-    '   - Zmiany regulaminów, polityki prywatności, automatyczne powiadomienia systemowe bez wymaganej akcji.',
+    '=== CICHA ARCHIWIZACJA (NIE POKAZUJ W RAPORCIE!) ===',
+    '11. `SILENT_LINKEDIN_POST` — Powiadomienia z LinkedIn o nowym poście kogoś, artykule, newsletterze, reakcji/komentarzu, wyświetleniu profilu, sugestiach sieci lub podsumowaniu feedu (wszystko z LinkedIn POZA bezpośrednimi wiadomościami DM).',
+    '12. `SILENT_IGNORE` — Cała reszta, której NIE warto pokazywać w raporcie: promocje, rabaty, wyprzedaże, reklamy, masowy marketing, zwykłe newslettery, ankiety, prośby o ocenę zakupu, nieistotne drobne zmiany regulaminów/cookies, powiadomienia social media.',
     '',
-    'Zasady pisania pola `summary`:',
-    '- Maksymalnie 1-2 krótkie, konkretne zdania po polsku (bez lania wody i bez powtarzania tematu słowo w słowo).',
-    '- Jeśli wymagana jest akcja lub termin (np. kwota, data, odbiór paczki), podaj ją wprost.',
+    'Zasady pisania pól:',
+    '- `summary`: dokładnie 1 krótkie, konkretne zdanie po polsku (maks. 140 znaków), bez powtarzania tematu słowo w słowo.',
+    '- `action_tag`: opcjonalnie krótki konkret (maks. 22 znaki) np. "do 14:00", "1 240 zł", "kod 482910", "05.12 17:00" — albo "" jeśli brak.',
+    '- `suggested_reply`: OBOWIĄZKOWO NIEPUSTE dla KAŻDEJ widocznej sekcji (`IMPORTANT_*`, `CURRENT_*`, `FYI_WORTH_KNOWING`)! Napisz krótką, naturalną, uprzejmą gotową odpowiedź (2-4 zdania, maks. 320 znaków, w języku maila, z podpisem "Pozdrawiam,\\nRoman") dopasowaną do konkretnej treści maila — np. odpowiedź na pytanie/ustalenie, potwierdzenie odbioru informacji/faktury, pytanie o status zamówienia/reklamacji lub prośba o kontakt przed doręczeniem. Puste "" wolno zwrócić WYŁĄCZNIE dla `SILENT_LINKEDIN_POST` i `SILENT_IGNORE`.',
     '',
-    'Słowa-wskazówki spraw istotnych: ' + CONFIG.IMPORTANT_HINTS.join(', ') + '.',
     'Zwróć wyłącznie poprawny JSON zgodny ze schematem.'
-  ].join('\n');
-}
+  ];
 
-function normalizeTier_(tier) {
-  const t = String(tier || '').toUpperCase().trim();
-  if (t === 'IMPORTANT' || t === 'WORTH_CHECKING' || t === 'OTHER_ARCHIVED') {
-    return t;
+  if (CONFIG.IMPORTANT_HINTS && CONFIG.IMPORTANT_HINTS.length > 0) {
+    lines.splice(
+      lines.length - 1,
+      0,
+      'Dodatkowe wskazówki użytkownika: ' + CONFIG.IMPORTANT_HINTS.join(', ') + '.'
+    );
   }
-  return 'IMPORTANT';
+
+  return lines.join('\n');
 }
 
-function defaultCategoryForTier_(tier) {
-  if (tier === 'IMPORTANT') return 'Istotne';
-  if (tier === 'WORTH_CHECKING') return 'Info';
-  return 'Powiadomienie';
+function normalizeSection_(section) {
+  const s = String(section || '').toUpperCase().trim();
+  const valid = [
+    'IMPORTANT_ADA_MAJA',
+    'IMPORTANT_ELEKTRIMONT',
+    'IMPORTANT_FINANCE',
+    'IMPORTANT_LINKEDIN_DM',
+    'IMPORTANT_OTHER',
+    'CURRENT_CALENDAR',
+    'CURRENT_SHOPPING',
+    'CURRENT_COURIER',
+    'CURRENT_OTHER',
+    'FYI_WORTH_KNOWING',
+    'SILENT_LINKEDIN_POST',
+    'SILENT_IGNORE'
+  ];
+  if (valid.indexOf(s) !== -1) return s;
+  if (s === 'IMPORTANT') return 'IMPORTANT_OTHER';
+  if (s === 'CURRENT' || s === 'WORTH_CHECKING') return 'CURRENT_OTHER';
+  if (s === 'OTHER_ARCHIVED' || s === 'OTHER') return 'SILENT_IGNORE';
+  return 'CURRENT_OTHER';
+}
+
+function cleanActionTag_(tag) {
+  const s = String(tag || '').trim();
+  return s.length > 26 ? s.slice(0, 25) + '…' : s;
+}
+
+function cleanSuggestedReply_(reply) {
+  const s = String(reply || '').replace(/\r\n/g, '\n').trim();
+  return s.length > 420 ? s.slice(0, 419) + '…' : s;
+}
+
+/**
+ * Gwarantuje, że każdy widoczny email w raporcie ma gotową propozycję odpowiedzi
+ * pod przyciskiem ↩ — jeśli AI zwróciło propozycję, używa jej; w razie pustej odpowiedzi AI
+ * tworzy naturalną, uprzejmą odpowiedź zastępczą dopasowaną do sekcji i tematu.
+ */
+function ensureSuggestedReply_(aiReply, section, item, summary) {
+  if (aiReply && aiReply.length >= 10) {
+    return aiReply;
+  }
+
+  const subj = truncate_(item && item.subject ? item.subject : 'wiadomości', 70);
+  if (section === 'IMPORTANT_FINANCE') {
+    return 'Dzień dobry,\ndziękuję za przesłanie informacji w sprawie „' + subj + '”. Zapoznałem się i zrealizuję płatność / rozliczenie w terminie.\n\nPozdrawiam,\nRoman';
+  }
+  if (section === 'IMPORTANT_ADA_MAJA') {
+    return 'Dzień dobry,\ndziękuję za wiadomość dotyczącą „' + subj + '”. Zapoznałem się z informacją i potwierdzam.\n\nPozdrawiam,\nRoman';
+  }
+  if (section === 'CURRENT_SHOPPING') {
+    return 'Dzień dobry,\ndziękuję za informację w sprawie zamówienia („' + subj + '”). W razie pytań proszę o kontakt.\n\nPozdrawiam,\nRoman';
+  }
+  if (section === 'CURRENT_COURIER') {
+    return 'Dzień dobry,\ndziękuję za informację o przesyłce („' + subj + '”). Proszę o kontakt telefoniczny przed doręczeniem.\n\nPozdrawiam,\nRoman';
+  }
+  if (section === 'CURRENT_CALENDAR') {
+    return 'Dzień dobry,\npotwierdzam zapoznanie się z terminem wydarzenia „' + subj + '”.\n\nPozdrawiam,\nRoman';
+  }
+  return 'Dzień dobry,\ndziękuję za wiadomość w sprawie „' + subj + '”. Wrócę z pełną odpowiedzią najszybciej jak to możliwe.\n\nPozdrawiam,\nRoman';
+}
+
+function buildComposeReplyUrl_(item, suggestedReply) {
+  const replySubject = /^re:/i.test(item.subject) ? item.subject : 'Re: ' + item.subject;
+  const toEmail = item.replyToEmail || item.senderEmail || '';
+  const parts = ['view=cm', 'fs=1'];
+  if (toEmail) {
+    parts.push('to=' + encodeURIComponent(toEmail));
+  }
+  parts.push('su=' + encodeURIComponent(replySubject));
+  if (suggestedReply) {
+    parts.push('body=' + encodeURIComponent(suggestedReply));
+  }
+  return 'https://mail.google.com/mail/u/0/?' + parts.join('&');
 }
 
 function extractTextFromInteractionResponse_(data) {
@@ -782,18 +1263,14 @@ function stripMarkdownCodeFences_(text) {
 }
 
 // ============================================================================
-// GENEROWANIE SKONDENSOWANEGO RAPORTU HTML (3 TABELE)
+// GENEROWANIE ZBITEGO, TABELARYCZNEGO RAPORTU HTML (TYLKO PRAWA RAMKA GRUPY)
 // ============================================================================
 
 function sendSummaryEmail_(params) {
-  const recipient = CONFIG.SUMMARY_RECIPIENT || Session.getActiveUser().getEmail();
+  const recipient = CONFIG.SUMMARY_RECIPIENT || getOwnerEmail_();
   const timeStr = Utilities.formatDate(params.runDate, CONFIG.TIMEZONE, 'dd.MM.yyyy HH:mm');
   const modeTag = params.dryRun ? ' [TEST]' : '';
-
-  const total =
-    params.importantItems.length +
-    params.worthCheckingItems.length +
-    params.otherItems.length;
+  const c = params.counts;
 
   const subject =
     CONFIG.SUMMARY_SUBJECT_PREFIX +
@@ -801,14 +1278,13 @@ function sendSummaryEmail_(params) {
     ' ' +
     timeStr +
     ' | Istotne: ' +
-    params.importantItems.length +
-    ' | Warto: ' +
-    params.worthCheckingItems.length +
-    ' | Pozostałe: ' +
-    params.otherItems.length;
+    c.important +
+    ' | Bieżące: ' +
+    c.current +
+    (c.fyi > 0 ? ' | Do wiad.: ' + c.fyi : '');
 
-  const htmlBody = buildSummaryHtml_(params, timeStr, total);
-  const plainBody = buildSummaryPlainText_(params, timeStr, total);
+  const htmlBody = buildSummaryHtml_(params, timeStr);
+  const plainBody = buildSummaryPlainText_(params, timeStr);
 
   GmailApp.sendEmail(recipient, subject, plainBody, {
     htmlBody: htmlBody,
@@ -819,182 +1295,253 @@ function sendSummaryEmail_(params) {
 }
 
 /**
- * Buduje profesjonalny, maksymalnie skondensowany raport HTML z 3 tabelami.
+ * Buduje lekki, zbity, tabelaryczny raport HTML:
+ * - Kolorystyka grupy zaznaczona TYLKO prawą ramką (4px) i subtelnym paskiem nagłówka:
+ *     • Istotne       -> jasno niebieski
+ *     • Bieżące       -> jasno beżowy
+ *     • Do wiadomości -> bardzo jasno szary
+ * - Puste sekcje nie są wyświetlane.
+ * - Tytuł linkuje do maila; ikony akcji: ↗ (nowe okno), ↩ (odpowiedź z gotową propozycją AI), ⊘ (1-klik blokada w Google Sheets).
  */
-function buildSummaryHtml_(params, timeStr, total) {
+function buildSummaryHtml_(params, timeStr) {
   const webAppUrl = getWebAppUrl_();
   const webAppToken = webAppUrl ? getOrCreateWebAppToken_() : '';
   const manageBlacklistUrl = webAppUrl
     ? buildWebAppLink_(webAppUrl, { action: 'manage', token: webAppToken })
     : '';
+  const sheetId = getBlacklistSheetId_();
+  const sheetUrl = sheetId ? buildSpreadsheetUrl_(sheetId) : '';
+  const c = params.counts;
 
   const dryRunBanner = params.dryRun
-    ? '<div style="background:#fff8e1;border-left:4px solid #f9ab00;color:#664d03;padding:8px 12px;margin-bottom:14px;font-size:12px;border-radius:4px;">' +
-      '<strong>TRYB TESTOWY (Dry Run):</strong> Żadna wiadomość nie została zarchiwizowana. Podgląd podziału na 3 sekcje.' +
+    ? '<div style="background:#fdf8eb;border-right:4px solid #d4a74b;border-bottom:1px solid #ecdcb3;color:#6e531f;padding:7px 12px;margin-bottom:10px;font-size:11.5px;">' +
+      '<strong>Tryb testowy (Dry Run):</strong> Bez archiwizacji i bez nadawania etykiet.' +
       '</div>'
     : '';
 
-  const sectionImportant = renderSectionTable_({
-    title: 'ISTOTNE WIADOMOŚCI',
-    subtitle: 'Wymagają uwagi lub reakcji',
-    items: params.importantItems,
-    emptyText: 'Brak pilnych / istotnych wiadomości w tym przebiegu.',
-    accentColor: '#c5221f',
-    headerBg: '#fce8e6',
-    headerBorder: '#f6aea9',
-    badgeBg: '#c5221f',
-    badgeText: '#ffffff',
-    rowAltBg: '#fffafa',
-    prominent: true,
-    webAppUrl: webAppUrl,
-    webAppToken: webAppToken
+  // Renderuj wyłącznie sekcje zawierające co najmniej 1 wiadomość
+  const renderedSections = [];
+  REPORT_SECTIONS.forEach(function (sec) {
+    const items = params.sectionBuckets[sec.key] || [];
+    if (items.length === 0) {
+      return; // Puste sekcje ukrywamy
+    }
+    renderedSections.push(
+      renderCompactSectionTable_({
+        title: sec.title,
+        items: items,
+        palette: SECTION_PALETTES[sec.palette] || SECTION_PALETTES.gray,
+        webAppUrl: webAppUrl,
+        webAppToken: webAppToken,
+        sheetUrl: sheetUrl
+      })
+    );
   });
 
-  const sectionWorth = renderSectionTable_({
-    title: 'WARTO ZOBACZYĆ',
-    subtitle: 'Dostawy, zakupy, przydatne informacje',
-    items: params.worthCheckingItems,
-    emptyText: 'Brak wiadomości w tej kategorii.',
-    accentColor: '#1967d2',
-    headerBg: '#e8f0fe',
-    headerBorder: '#aecbfa',
-    badgeBg: '#e8f0fe',
-    badgeText: '#174ea6',
-    rowAltBg: '#f8faff',
-    prominent: false,
-    webAppUrl: webAppUrl,
-    webAppToken: webAppToken
-  });
+  const sectionsHtml =
+    renderedSections.length > 0
+      ? renderedSections.join('')
+      : '<div style="padding:14px 12px;font-size:12px;color:#64748b;border-bottom:1px solid #eef2f6;">Brak widocznych wiadomości do wyświetlenia (wszystkie obsłużone w tle).</div>';
 
-  const sectionOther = renderSectionTable_({
-    title: 'ZARCHIWIZOWANE POZOSTAŁE SPRAWY',
-    subtitle: 'Promocje, newslettery, regulaminy, powiadomienia',
-    items: params.otherItems,
-    emptyText: 'Brak pozostałych powiadomień.',
-    accentColor: '#5f6368',
-    headerBg: '#f1f3f4',
-    headerBorder: '#dadce0',
-    badgeBg: '#e8eaed',
-    badgeText: '#3c4043',
-    rowAltBg: '#fafafa',
-    prominent: false,
-    webAppUrl: webAppUrl,
-    webAppToken: webAppToken
-  });
+  // Dyskretne liczniki cichych operacji w podnagłówku
+  const metaParts = [
+    escapeHtml_(timeStr),
+    'W raporcie: <strong style="color:#1e293b;">' + c.visibleTotal + '</strong>'
+  ];
+  if (params.silentLinkedInCount > 0) {
+    metaParts.push('LinkedIn (posty → archiwum): ' + params.silentLinkedInCount);
+  }
+  if (params.silentIgnoredCount > 0) {
+    metaParts.push('Ukryty szum: ' + params.silentIgnoredCount);
+  }
+  if (params.skippedBlacklisted > 0) {
+    metaParts.push('Czarna lista: ' + params.skippedBlacklisted);
+  }
 
-  const blacklistFooterHtml = manageBlacklistUrl
-    ? '<div style="margin-top:10px;">' +
+  // Linki stopki
+  const footerLinks = [];
+  if (sheetUrl) {
+    footerLinks.push(
       '<a href="' +
-      escapeHtml_(manageBlacklistUrl) +
-      '" target="_blank" rel="noopener noreferrer" ' +
-      'style="display:inline-block;background:#f1f3f4;color:#202124;border:1px solid #dadce0;font-size:11px;font-weight:600;padding:5px 10px;border-radius:4px;text-decoration:none;">' +
-      '⚙️ Zarządzaj czarną listą triage (podgląd / dodaj / usuń)</a>' +
+        escapeHtml_(sheetUrl) +
+        '" target="_blank" rel="noopener noreferrer" ' +
+        'style="display:inline-block;background:#ffffff;color:#334155;border:1px solid #dbe2ea;font-size:11px;font-weight:600;padding:4px 9px;border-radius:5px;text-decoration:none;margin-right:6px;">' +
+        'Arkusz czarnej listy (Google Sheets) ↗</a>'
+    );
+  }
+  if (manageBlacklistUrl) {
+    footerLinks.push(
+      '<a href="' +
+        escapeHtml_(manageBlacklistUrl) +
+        '" target="_blank" rel="noopener noreferrer" ' +
+        'style="display:inline-block;background:#ffffff;color:#334155;border:1px solid #dbe2ea;font-size:11px;font-weight:600;padding:4px 9px;border-radius:5px;text-decoration:none;">' +
+        'Panel czarnej listy (Web App) ↗</a>'
+    );
+  }
+
+  const webAppMissingNotice = !webAppUrl
+    ? '<div style="margin-top:8px;padding:7px 10px;background:#fdf8eb;border-right:3px solid #d4a74b;color:#6e531f;font-size:10.5px;">' +
+      '<strong>Aktywuj 1-klik blokadę ⊘:</strong> brak zapisanego <code>WEB_APP_URL</code> (obecnie ⊘ otwiera ' +
+      (sheetUrl ? 'Arkusz Google' : 'Apps Script') +
+      '). Wdróż skrypt jako <strong>Aplikacja internetowa</strong> i kliknij raz link <code>/exec</code> (albo wpisz go w <em>Właściwości skryptu → WEB_APP_URL</em>).' +
       '</div>'
-    : '<div style="margin-top:6px;font-size:11px;color:#80868b;">' +
-      'Wskazówka: Aby włączyć przyciski 1-klik <strong>🚫</strong> oraz panel zarządzania czarną listą, wdróż skrypt jako Web App i zapisz adres w Script Properties jako <code>WEB_APP_URL</code> (instrukcja w README).' +
-      '</div>';
+    : '';
+
+  const blacklistFooterHtml =
+    (footerLinks.length > 0 ? '<div style="margin-top:8px;">' + footerLinks.join('') + '</div>' : '') +
+    webAppMissingNotice;
 
   return (
-    '<!DOCTYPE html><html><body style="font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Arial,sans-serif;color:#202124;max-width:880px;margin:0 auto;padding:12px;background:#ffffff;">' +
-    // Pasek nagłówkowy
-    '<table width="100%" cellpadding="0" cellspacing="0" style="background:#1f2937;color:#ffffff;border-radius:8px;margin-bottom:14px;">' +
-    '<tr>' +
-    '<td style="padding:12px 16px;">' +
-    '<div style="font-size:16px;font-weight:700;letter-spacing:0.2px;">Gmail AI Triage — Raport Inbox Zero</div>' +
-    '<div style="font-size:12px;color:#d1d5db;margin-top:2px;">' +
-    escapeHtml_(timeStr) +
-    ' (' +
-    escapeHtml_(CONFIG.TIMEZONE) +
-    ') &nbsp;•&nbsp; Przetworzono: <strong>' +
-    total +
-    '</strong></div>' +
-    '</td>' +
-    '<td align="right" style="padding:12px 16px;white-space:nowrap;">' +
-    '<span style="display:inline-block;background:#d93025;color:#fff;font-size:11px;font-weight:700;padding:4px 8px;border-radius:12px;margin-left:4px;">Istotne: ' +
-    params.importantItems.length +
-    '</span>' +
-    '<span style="display:inline-block;background:#1a73e8;color:#fff;font-size:11px;font-weight:700;padding:4px 8px;border-radius:12px;margin-left:4px;">Warto: ' +
-    params.worthCheckingItems.length +
-    '</span>' +
-    '<span style="display:inline-block;background:#4b5563;color:#fff;font-size:11px;font-weight:700;padding:4px 8px;border-radius:12px;margin-left:4px;">Pozostałe: ' +
-    params.otherItems.length +
-    '</span>' +
-    '</td>' +
-    '</tr>' +
-    '</table>' +
-    dryRunBanner +
-    sectionImportant +
-    sectionWorth +
-    sectionOther +
-    // Stopka
-    '<div style="margin-top:16px;padding-top:10px;border-top:1px solid #e8eaed;font-size:11px;color:#70757a;">' +
-    'Gmail AI Triage v2.2 • Model: <code>' +
-    escapeHtml_(params.modelUsed || CONFIG.GEMINI_MODELS[0]) +
-    '</code> • Harmonogram: 09:00, 15:00 • Etykiety: <code>' +
-    escapeHtml_(CONFIG.LABELS.PARENT) +
-    '</code>' +
-    blacklistFooterHtml +
+    '<!DOCTYPE html><html lang="pl"><head><meta charset="utf-8"></head>' +
+    '<body style="margin:0;padding:0;background:#f7f8fa;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#1e293b;">' +
+    '<table width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f7f8fa;padding:12px 8px;">' +
+    '<tr><td align="center">' +
+    '<table width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:920px;background:#ffffff;border:1px solid #e6e9ef;border-radius:6px;overflow:hidden;">' +
+    // Zwarty nagłówek raportu
+    '<tr><td style="padding:12px 16px;border-bottom:1px solid #eaedf2;background:#ffffff;">' +
+    '<table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>' +
+    '<td valign="middle">' +
+    '<div style="font-size:15px;font-weight:700;color:#0f172a;letter-spacing:-0.1px;">Gmail AI Triage</div>' +
+    '<div style="font-size:11px;color:#64748b;margin-top:2px;">' +
+    metaParts.join(' &nbsp;·&nbsp; ') +
     '</div>' +
+    '</td>' +
+    '<td align="right" valign="middle" style="white-space:nowrap;padding-left:10px;">' +
+    '<span style="display:inline-block;background:#edf5fd;color:#1a4d86;border-right:3px solid #6ba8e5;font-size:11px;font-weight:600;padding:3px 8px;margin-left:4px;">Istotne: ' +
+    c.important +
+    '</span>' +
+    '<span style="display:inline-block;background:#f7f2e7;color:#6d5227;border-right:3px solid #cfb78a;font-size:11px;font-weight:600;padding:3px 8px;margin-left:4px;">Bieżące: ' +
+    c.current +
+    '</span>' +
+    (c.fyi > 0
+      ? '<span style="display:inline-block;background:#f4f5f7;color:#4b5563;border-right:3px solid #cbd5e1;font-size:11px;font-weight:600;padding:3px 8px;margin-left:4px;">Do wiad.: ' +
+        c.fyi +
+        '</span>'
+      : '') +
+    '</td>' +
+    '</tr></table>' +
+    '</td></tr>' +
+    // Zbita treść tabelaryczna (sekcje)
+    '<tr><td style="padding:12px 14px 6px 14px;background:#ffffff;">' +
+    dryRunBanner +
+    sectionsHtml +
+    '</td></tr>' +
+    // Zwarty pasek stopki + legenda ikon
+    '<tr><td style="padding:10px 16px 12px 16px;background:#fafbfc;border-top:1px solid #eef1f5;font-size:10.5px;color:#64748b;line-height:1.45;">' +
+    '<div><strong>Legenda:</strong> kliknięcie tytułu = otwarcie maila &nbsp;·&nbsp; <strong>↗</strong> nowe okno &nbsp;·&nbsp; <strong>↩</strong> odpowiedź z gotową propozycją AI &nbsp;·&nbsp; <strong>⊘</strong> natychmiastowa blokada adresu w Google Sheets</div>' +
+    '<div style="margin-top:3px;">Gmail AI Triage v3.2 &nbsp;·&nbsp; Model: <code style="background:#eef2f6;color:#334155;padding:1px 4px;border-radius:3px;font-size:10px;">' +
+    escapeHtml_(params.modelUsed || CONFIG.GEMINI_MODELS[0]) +
+    '</code> &nbsp;·&nbsp; Zakres od: ' +
+    escapeHtml_(params.effectiveStartIso || '') +
+    ' &nbsp;·&nbsp; Harmonogram: ' +
+    escapeHtml_(CONFIG.SCHEDULE_HOURS.map(function (h) { return String(h).padStart(2, '0') + ':00'; }).join(', ')) +
+    '</div>' +
+    blacklistFooterHtml +
+    '</td></tr>' +
+    '</table>' +
+    '</td></tr></table>' +
     '</body></html>'
   );
 }
 
 /**
- * Renderuje jedną sekcję raportu jako zwartą, profesjonalną tabelę HTML.
+ * Renderuje jedną sekcję jako zbitą, niską tabelę z kolorową wyłącznie PRAWĄ ramką grupy.
  */
-function renderSectionTable_(cfg) {
+function renderCompactSectionTable_(cfg) {
+  const p = cfg.palette;
   const count = cfg.items.length;
-  const wrapperStyle = cfg.prominent
-    ? 'border:2px solid ' + cfg.accentColor + ';border-radius:8px;overflow:hidden;margin-bottom:16px;'
-    : 'border:1px solid ' + cfg.headerBorder + ';border-radius:8px;overflow:hidden;margin-bottom:14px;';
 
-  let html = '<div style="' + wrapperStyle + '">';
+  let html =
+    '<div style="border-right:4px solid ' +
+    p.rightBorder +
+    ';border-bottom:1px solid #e6e9ef;background:#ffffff;margin-bottom:10px;">';
 
-  // Nagłówek sekcji
+  // Niski, kompaktowy pasek tytułu sekcji
   html +=
     '<div style="background:' +
-    cfg.headerBg +
+    p.headerBg +
     ';border-bottom:1px solid ' +
-    cfg.headerBorder +
-    ';padding:8px 12px;">' +
-    '<span style="font-size:' +
-    (cfg.prominent ? '14px' : '13px') +
-    ';font-weight:700;color:' +
-    cfg.accentColor +
-    ';letter-spacing:0.3px;">' +
-    (cfg.prominent ? '★ ' : '') +
+    p.headerBorder +
+    ';padding:5px 10px;">' +
+    '<span style="font-size:12px;font-weight:700;color:' +
+    p.titleColor +
+    ';letter-spacing:0.1px;">' +
     escapeHtml_(cfg.title) +
-    ' (' +
+    '</span>' +
+    '<span style="display:inline-block;background:' +
+    p.countBg +
+    ';color:' +
+    p.countColor +
+    ';font-size:10px;font-weight:700;padding:0px 6px;border-radius:8px;margin-left:6px;">' +
     count +
-    ')</span>' +
-    '<span style="font-size:11px;color:#5f6368;margin-left:8px;">— ' +
-    escapeHtml_(cfg.subtitle) +
     '</span>' +
     '</div>';
 
-  if (count === 0) {
-    html +=
-      '<div style="padding:10px 12px;font-size:12px;color:#70757a;">' +
-      escapeHtml_(cfg.emptyText) +
-      '</div></div>';
-    return html;
-  }
-
-  // Tabela
+  // Zbita 4-kolumnowa tabela
   html +=
-    '<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:12px;line-height:1.35;">' +
+    '<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:11.5px;line-height:1.3;">' +
     '<thead>' +
-    '<tr style="background:#f8f9fa;border-bottom:1px solid #e0e0e0;color:#5f6368;font-size:11px;text-transform:uppercase;">' +
-    '<th align="left" style="padding:6px 10px;width:30%;">Nadawca / Temat</th>' +
-    '<th align="left" style="padding:6px 10px;width:54%;">Podsumowanie</th>' +
-    '<th align="right" style="padding:6px 10px;width:16%;white-space:nowrap;">Akcja</th>' +
+    '<tr style="background:#fbfcfd;border-bottom:1px solid #eef1f5;color:#7b8794;font-size:9.5px;letter-spacing:0.4px;text-transform:uppercase;">' +
+    '<th align="left" style="padding:4px 8px;width:19%;font-weight:600;">Nadawca</th>' +
+    '<th align="left" style="padding:4px 8px;width:27%;font-weight:600;">Temat</th>' +
+    '<th align="left" style="padding:4px 8px;width:43%;font-weight:600;">Podsumowanie</th>' +
+    '<th align="right" style="padding:4px 8px;width:11%;font-weight:600;white-space:nowrap;">Akcje</th>' +
     '</tr>' +
     '</thead><tbody>';
 
   cfg.items.forEach(function (entry, idx) {
     const it = entry.item;
-    const bg = idx % 2 === 1 ? cfg.rowAltBg : '#ffffff';
-    const borderBottom = idx < count - 1 ? 'border-bottom:1px solid #eceff1;' : '';
+    const bg = idx % 2 === 1 ? p.rowAltBg : p.rowBg;
+    const borderBottom = idx < count - 1 ? 'border-bottom:1px solid ' + p.rowBorder + ';' : '';
+    const replyUrl = buildComposeReplyUrl_(it, entry.suggestedReply);
+    const hasAiReply = Boolean(entry.suggestedReply);
+
+    const replyBadge = it.isNewReply
+      ? '<span style="display:inline-block;background:' +
+        p.headerBg +
+        ';color:' +
+        p.titleColor +
+        ';font-size:9px;font-weight:700;padding:0px 4px;border-radius:3px;margin-right:4px;">Nowa odp.</span>'
+      : '';
+
+    const actionTagHtml = entry.actionTag
+      ? '<span style="display:inline-block;background:' +
+        p.tagBg +
+        ';color:' +
+        p.tagColor +
+        ';font-size:10px;font-weight:600;padding:0px 5px;border-radius:3px;margin-right:5px;white-space:nowrap;">' +
+        escapeHtml_(entry.actionTag) +
+        '</span>'
+      : '';
+
+    const replyBtnStyle = hasAiReply
+      ? 'display:inline-block;background:#edf5fd;color:#1a4d86;border:1px solid #c5ddf6;font-size:11px;font-weight:700;padding:2px 5px;border-radius:4px;text-decoration:none;'
+      : 'display:inline-block;background:#ffffff;color:#64748b;border:1px solid #dde3ea;font-size:11px;font-weight:600;padding:2px 5px;border-radius:4px;text-decoration:none;';
+
+    const replyTitle = hasAiReply
+      ? 'Otwórz odpowiedź z gotową propozycją AI: ' + truncate_(entry.suggestedReply.replace(/\n/g, ' '), 110)
+      : 'Otwórz odpowiedź w nowym oknie';
+
+    const isInstantBlockReady = Boolean(cfg.webAppUrl && it.senderEmail);
+    const blockUrl = isInstantBlockReady
+      ? buildWebAppLink_(cfg.webAppUrl, {
+          action: 'quick_block',
+          email: it.senderEmail,
+          domain: it.senderDomain || '',
+          sender: it.senderName || '',
+          token: cfg.webAppToken
+        })
+      : cfg.sheetUrl || 'https://script.google.com/';
+
+    const blockTitle = isInstantBlockReady
+      ? 'Dodaj adres (' + it.senderEmail + ') automatycznie do czarnej listy w Google Sheets'
+      : cfg.sheetUrl
+        ? 'Otwórz Arkusz czarnej listy Google Sheets (zapisz WEB_APP_URL aby ⊘ blokował automatycznie 1-klikiem)'
+        : 'Ustaw WEB_APP_URL i setupBlacklistSheet() w Apps Script aby aktywować blokadę 1-klik';
+
+    const blockBtnStyle = isInstantBlockReady
+      ? 'display:inline-block;background:#fff8f8;color:#b45353;border:1px solid #eccaca;font-size:11px;font-weight:700;padding:2px 5px;border-radius:4px;text-decoration:none;'
+      : 'display:inline-block;background:#ffffff;color:#94a3b8;border:1px solid #dde3ea;font-size:11px;font-weight:600;padding:2px 5px;border-radius:4px;text-decoration:none;';
 
     html +=
       '<tr style="background:' +
@@ -1002,58 +1549,50 @@ function renderSectionTable_(cfg) {
       ';' +
       borderBottom +
       '">' +
-      // Kolumna 1: Nadawca + kategoria + temat
-      '<td valign="top" style="padding:7px 10px;">' +
-      '<div style="font-weight:600;color:#202124;margin-bottom:2px;">' +
-      '<a href="' +
-      escapeHtml_(it.gmailUrl) +
-      '" target="_blank" rel="noopener noreferrer" style="color:#202124;text-decoration:none;">' +
-      escapeHtml_(truncate_(it.subject, 75)) +
-      '</a>' +
+      // Kolumna 1: Nadawca + krótka data
+      '<td valign="top" style="padding:5px 8px;">' +
+      '<div style="font-weight:600;color:#334155;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' +
+      escapeHtml_(truncate_(it.senderName, 24)) +
       '</div>' +
-      '<div style="font-size:11px;color:#5f6368;">' +
-      '<span style="display:inline-block;background:' +
-      cfg.badgeBg +
-      ';color:' +
-      cfg.badgeText +
-      ';font-size:10px;font-weight:600;padding:1px 5px;border-radius:3px;margin-right:4px;">' +
-      escapeHtml_(entry.category) +
-      '</span>' +
-      escapeHtml_(truncate_(it.senderName, 34)) +
-      ' · ' +
+      '<div style="font-size:10px;color:#94a3b8;margin-top:1px;">' +
       escapeHtml_(it.dateShort) +
       '</div>' +
       '</td>' +
-      // Kolumna 2: Podsumowanie 1-2 zdania
-      '<td valign="top" style="padding:7px 10px;color:#3c4043;">' +
-      escapeHtml_(entry.summary) +
-      '</td>' +
-      // Kolumna 3: Małe przyciski (Otwórz w nowej karcie + Odpowiedz + Czarna lista 🚫)
-      '<td valign="top" align="right" style="padding:7px 10px;white-space:nowrap;">' +
+      // Kolumna 2: Klikalny tytuł przechodzący do maila
+      '<td valign="top" style="padding:5px 8px;">' +
+      replyBadge +
       '<a href="' +
       escapeHtml_(it.gmailUrl) +
-      '" target="_blank" rel="noopener noreferrer" title="Otwórz wątek w nowej karcie" ' +
-      'style="display:inline-block;background:' +
-      cfg.accentColor +
-      ';color:#ffffff;font-size:11px;font-weight:600;padding:4px 8px;border-radius:4px;text-decoration:none;">Otwórz ↗</a>' +
+      '" style="color:#0f172a;font-weight:600;text-decoration:none;font-size:11.5px;">' +
+      escapeHtml_(truncate_(it.subject, 64)) +
+      '</a>' +
+      '</td>' +
+      // Kolumna 3: Konkret (actionTag) + 1-zdaniowe podsumowanie
+      '<td valign="top" style="padding:5px 8px;color:#475569;font-size:11.5px;">' +
+      actionTagHtml +
+      escapeHtml_(entry.summary) +
+      '</td>' +
+      // Kolumna 4: 3 kompaktowe ikony akcji (↗ nowe okno, ↩ odpowiedź z AI, ⊘ blokada w GSheet)
+      '<td valign="top" align="right" style="padding:5px 8px;white-space:nowrap;">' +
+      '<a href="' +
+      escapeHtml_(it.gmailUrl) +
+      '" target="_blank" rel="noopener noreferrer" title="Otwórz email w nowym oknie" ' +
+      'style="display:inline-block;background:#ffffff;color:#475569;border:1px solid #dde3ea;font-size:11px;font-weight:700;padding:2px 5px;border-radius:4px;text-decoration:none;">↗</a>' +
       ' ' +
       '<a href="' +
-      escapeHtml_(it.composeUrl) +
-      '" target="_blank" rel="noopener noreferrer" title="Napisz odpowiedź w nowym oknie" ' +
-      'style="display:inline-block;background:#f1f3f4;color:#3c4043;border:1px solid #dadce0;font-size:11px;font-weight:600;padding:3px 6px;border-radius:4px;text-decoration:none;">✉</a>' +
-      (cfg.webAppUrl && it.senderEmail
-        ? ' <a href="' +
-          escapeHtml_(
-            buildWebAppLink_(cfg.webAppUrl, {
-              action: 'add_prompt',
-              email: it.senderEmail,
-              domain: it.senderDomain || '',
-              token: cfg.webAppToken
-            })
-          ) +
-          '" target="_blank" rel="noopener noreferrer" title="Dodaj nadawcę lub domenę do czarnej listy triage" ' +
-          'style="display:inline-block;background:#fce8e6;color:#c5221f;border:1px solid #f6aea9;font-size:11px;font-weight:600;padding:3px 6px;border-radius:4px;text-decoration:none;">🚫</a>'
-        : '') +
+      escapeHtml_(replyUrl) +
+      '" target="_blank" rel="noopener noreferrer" title="' +
+      escapeHtml_(replyTitle) +
+      '" style="' +
+      replyBtnStyle +
+      '">↩</a>' +
+      ' <a href="' +
+      escapeHtml_(blockUrl) +
+      '" target="_blank" rel="noopener noreferrer" title="' +
+      escapeHtml_(blockTitle) +
+      '" style="' +
+      blockBtnStyle +
+      '">⊘</a>' +
       '</td>' +
       '</tr>';
   });
@@ -1065,54 +1604,60 @@ function renderSectionTable_(cfg) {
 /**
  * Wersja tekstowa (fallback dla klientów poczty bez HTML).
  */
-function buildSummaryPlainText_(params, timeStr, total) {
+function buildSummaryPlainText_(params, timeStr) {
+  const sheetId = getBlacklistSheetId_();
+  const sheetUrl = sheetId ? buildSpreadsheetUrl_(sheetId) : '';
+  const webAppUrl = getWebAppUrl_();
+  const c = params.counts;
+
   const lines = [
-    'Gmail AI Triage — Raport Inbox Zero (' + timeStr + ')',
-    params.dryRun ? '[TRYB TESTOWY — BEZ ARCHIWIZACJI]' : '',
-    'Przetworzono: ' +
-      total +
+    'Gmail AI Triage (' + timeStr + ')',
+    params.dryRun ? '[TRYB TESTOWY — BEZ ARCHIWIZACJI I ETYKIETOWANIA]' : '',
+    'W raporcie: ' +
+      c.visibleTotal +
       ' | Istotne: ' +
-      params.importantItems.length +
-      ' | Warto zobaczyć: ' +
-      params.worthCheckingItems.length +
-      ' | Pozostałe: ' +
-      params.otherItems.length,
+      c.important +
+      ' | Bieżące: ' +
+      c.current +
+      ' | Do wiadomości: ' +
+      c.fyi +
+      (params.silentLinkedInCount > 0 ? ' | LinkedIn posty (archiwum): ' + params.silentLinkedInCount : '') +
+      (params.silentIgnoredCount > 0 ? ' | Ukryty szum: ' + params.silentIgnoredCount : '') +
+      (params.skippedBlacklisted > 0 ? ' | Czarna lista: ' + params.skippedBlacklisted : ''),
     ''
   ];
 
-  appendPlainSection_(lines, '=== ISTOTNE WIADOMOŚCI ===', params.importantItems);
-  appendPlainSection_(lines, '=== WARTO ZOBACZYĆ ===', params.worthCheckingItems);
-  appendPlainSection_(lines, '=== ZARCHIWIZOWANE POZOSTAŁE SPRAWY ===', params.otherItems);
+  REPORT_SECTIONS.forEach(function (sec) {
+    const items = params.sectionBuckets[sec.key] || [];
+    if (items.length === 0) return;
+    lines.push('=== ' + sec.title.toUpperCase() + ' (' + items.length + ') ===');
+    items.forEach(function (entry, idx) {
+      lines.push(
+        (idx + 1) +
+          '. ' +
+          entry.item.subject +
+          ' (' +
+          entry.item.senderName +
+          ', ' +
+          entry.item.dateShort +
+          ') — ' +
+          (entry.actionTag ? '[' + entry.actionTag + '] ' : '') +
+          entry.summary +
+          ' | ' +
+          entry.item.gmailUrl
+      );
+    });
+    lines.push('');
+  });
+
+  if (sheetUrl) lines.push('Arkusz czarnej listy (Google Sheets): ' + sheetUrl);
+  if (webAppUrl) lines.push('Panel czarnej listy (Web App): ' + webAppUrl);
 
   return lines.filter(function (l) { return l !== null; }).join('\n');
 }
 
-function appendPlainSection_(lines, heading, items) {
-  lines.push(heading);
-  if (!items || items.length === 0) {
-    lines.push('(brak)', '');
-    return;
-  }
-  items.forEach(function (entry, idx) {
-    lines.push(
-      (idx + 1) +
-        '. [' +
-        entry.category +
-        '] ' +
-        entry.item.subject +
-        ' (' +
-        entry.item.senderName +
-        ') — ' +
-        entry.summary +
-        ' | ' +
-        entry.item.gmailUrl
-    );
-  });
-  lines.push('');
-}
-
 // ============================================================================
-// FUNKCJE POMOCNICZE (ETYKIETY, STAN, KLUCZ API, HTML)
+// FUNKCJE POMOCNICZE (ETYKIETY, STAN, DATY, KLUCZ API, HTML)
 // ============================================================================
 
 function getGeminiApiKey_() {
@@ -1129,8 +1674,10 @@ function ensureLabelsExist_() {
   getOrCreateLabel_(CONFIG.LABELS.PARENT);
   return {
     important: getOrCreateLabel_(CONFIG.LABELS.IMPORTANT),
-    worthChecking: getOrCreateLabel_(CONFIG.LABELS.WORTH_CHECKING),
-    other: getOrCreateLabel_(CONFIG.LABELS.OTHER)
+    current: getOrCreateLabel_(CONFIG.LABELS.CURRENT),
+    fyi: getOrCreateLabel_(CONFIG.LABELS.FYI),
+    silent: getOrCreateLabel_(CONFIG.LABELS.SILENT),
+    linkedin: getOrCreateLabel_(CONFIG.LABELS.LINKEDIN)
   };
 }
 
@@ -1149,7 +1696,7 @@ function loadProcessedMap_() {
 
 function saveProcessedMap_(map) {
   const keys = Object.keys(map);
-  const maxEntries = 400;
+  const maxEntries = 500;
   let trimmed = map;
 
   if (keys.length > maxEntries) {
@@ -1163,6 +1710,20 @@ function saveProcessedMap_(map) {
     PROP_KEYS.PROCESSED_MAP,
     JSON.stringify(trimmed)
   );
+}
+
+function normalizeIsoDate_(value) {
+  const s = String(value || '').trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+}
+
+function shiftIsoDateByDays_(isoDate, deltaDays) {
+  const parts = isoDate.split('-');
+  const utcDate = new Date(Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]) + deltaDays));
+  const y = utcDate.getUTCFullYear();
+  const m = String(utcDate.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(utcDate.getUTCDate()).padStart(2, '0');
+  return y + '-' + m + '-' + d;
 }
 
 function truncate_(str, maxLen) {
@@ -1180,22 +1741,21 @@ function escapeHtml_(str) {
 }
 
 // ============================================================================
-// CZARNA LISTA TRIAGE (DOMENY / ADRESY) + PANEL WEB APP (doGet)
+// HYBRYDOWA CZARNA LISTA (GOOGLE SHEETS + WEB APP 1-KLIK + SCRIPT PROPERTIES)
 // ============================================================================
 
-/**
- * Funkcje pomocnicze do ręcznego zarządzania czarną listą z edytora Apps Script.
- */
 function listBlacklist() {
-  const dynamicList = loadDynamicBlacklist_();
+  const sheetId = getBlacklistSheetId_();
+  const entries = loadManagedBlacklistEntries_();
   const staticList = getStaticBlacklist_();
-  Logger.log('Dynamiczna czarna lista (Script Properties): %s', JSON.stringify(dynamicList));
-  Logger.log('Stała czarna lista (CONFIG.BLACKLIST_SENDERS): %s', JSON.stringify(staticList));
+  Logger.log('Źródło główne: %s', sheetId ? 'Arkusz Google (' + buildSpreadsheetUrl_(sheetId) + ')' : 'Script Properties (brak Arkusza)');
+  Logger.log('Wpisy zarządzane (%s): %s', entries.length, JSON.stringify(entries));
+  Logger.log('Stałe wpisy (CONFIG.BLACKLIST_SENDERS): %s', JSON.stringify(staticList));
 }
 
 function addToBlacklist(entry) {
-  const added = addBlacklistEntry_(entry);
-  Logger.log(added ? 'Dodano do czarnej listy: %s' : 'Wpis już istniał lub był pusty: %s', entry);
+  const res = addBlacklistEntry_(entry, 'Edytor Apps Script');
+  Logger.log('addToBlacklist(%s) -> %s', entry, JSON.stringify(res));
 }
 
 function removeFromBlacklist(entry) {
@@ -1204,13 +1764,463 @@ function removeFromBlacklist(entry) {
 }
 
 /**
- * Punkt wejścia Aplikacji internetowej (Web App) do obsługi przycisków z maila:
- *   - 🚫 Dodaj nadawcę lub domenę do czarnej listy
- *   - ⚙️ Zarządzaj czarną listą (podgląd / dodawanie / usuwanie)
- *
- * Wdrożenie: Wdróż -> Nowe wdrożenie -> Aplikacja internetowa
- *   Wykonaj jako: Ja | Kto ma dostęp: Tylko ja
- * Skopiuj URL i zapisz w Script Properties jako `WEB_APP_URL`.
+ * Normalizuje wpis czarnej listy (adres, domena, URL, wildcard, nagłówek From):
+ * - Adres email: `jan@firma.pl`
+ * - Domena: `@firma.pl`
+ */
+function normalizeBlacklistEntry_(value) {
+  let s = String(value || '').trim().toLowerCase();
+  if (!s) return '';
+
+  const angleMatch = s.match(/<([^>]+)>/);
+  if (angleMatch) {
+    s = angleMatch[1].trim();
+  }
+
+  s = s.replace(/^https?:\/\//, '');
+  if (s.indexOf('@') === -1) {
+    s = s.split('/')[0];
+  }
+
+  s = s.replace(/^\*\./, '');
+  s = s.replace(/^www\./, '');
+  s = s.replace(/\s+/g, '');
+
+  if (!s || s === '@') return '';
+
+  if (s.charAt(0) !== '@' && s.indexOf('@') !== -1) {
+    const parts = s.split('@');
+    if (parts.length === 2 && parts[0] && parts[1]) {
+      return parts[0] + '@' + parts[1];
+    }
+    return '';
+  }
+
+  const domainOnly = s.charAt(0) === '@' ? s.slice(1) : s;
+  const cleanDomain = domainOnly.replace(/^\.+|\.+$/g, '');
+  return cleanDomain ? '@' + cleanDomain : '';
+}
+
+function detectBlacklistEntryType_(normalizedEntry) {
+  if (!normalizedEntry) return 'Domena';
+  return normalizedEntry.charAt(0) === '@' ? 'Domena' : 'Adres email';
+}
+
+function extractSpreadsheetId_(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const match = s.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+  return match ? match[1] : s;
+}
+
+function getBlacklistSheetId_() {
+  const propRaw = PropertiesService.getScriptProperties().getProperty(PROP_KEYS.BLACKLIST_SHEET_ID);
+  return extractSpreadsheetId_(propRaw || CONFIG.BLACKLIST_SHEET_ID || '');
+}
+
+function buildSpreadsheetUrl_(sheetId) {
+  return sheetId ? 'https://docs.google.com/spreadsheets/d/' + sheetId + '/edit' : '';
+}
+
+function ensureBlacklistSheetConnected_(options) {
+  const createIfMissing = Boolean(options && options.createIfMissing);
+  const props = PropertiesService.getScriptProperties();
+  let sheetId = getBlacklistSheetId_();
+  let created = false;
+  let ss = null;
+
+  if (sheetId) {
+    ss = SpreadsheetApp.openById(sheetId);
+  } else if (createIfMissing) {
+    ss = SpreadsheetApp.create(CONFIG.BLACKLIST_SPREADSHEET_TITLE || 'Gmail AI Triage — Czarna lista');
+    sheetId = ss.getId();
+    created = true;
+    props.setProperty(PROP_KEYS.BLACKLIST_SHEET_ID, sheetId);
+  } else {
+    return null;
+  }
+
+  if (!props.getProperty(PROP_KEYS.BLACKLIST_SHEET_ID) && sheetId) {
+    props.setProperty(PROP_KEYS.BLACKLIST_SHEET_ID, sheetId);
+  }
+
+  const sheetName = CONFIG.BLACKLIST_SHEET_NAME || 'Czarna lista';
+  let sheet = ss.getSheetByName(sheetName);
+  if (!sheet) {
+    const firstSheet = ss.getSheets()[0];
+    if (created && firstSheet) {
+      firstSheet.setName(sheetName);
+      sheet = firstSheet;
+    } else {
+      sheet = ss.insertSheet(sheetName);
+    }
+  }
+
+  initializeBlacklistSheetLayout_(sheet);
+
+  let migratedCount = 0;
+  const legacyEntries = loadDynamicBlacklistCache_();
+  if (legacyEntries.length > 0) {
+    const existingKeys = {};
+    readSheetRows_(sheet).forEach(function (row) {
+      existingKeys[row.value] = true;
+    });
+
+    const nowStamp = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd HH:mm');
+    legacyEntries.forEach(function (entry) {
+      if (!existingKeys[entry]) {
+        appendRowToBlacklistSheet_(sheet, entry, true, 'Migracja', nowStamp);
+        existingKeys[entry] = true;
+        migratedCount++;
+      }
+    });
+  }
+
+  const allEntries = readSheetRows_(sheet);
+  const activeValues = allEntries.filter(function (e) { return e.active; }).map(function (e) { return e.value; });
+  saveDynamicBlacklistCache_(activeValues);
+
+  return {
+    spreadsheet: ss,
+    sheet: sheet,
+    sheetId: sheetId,
+    sheetUrl: buildSpreadsheetUrl_(sheetId),
+    created: created,
+    migratedCount: migratedCount,
+    activeCount: activeValues.length
+  };
+}
+
+function initializeBlacklistSheetLayout_(sheet) {
+  const firstCell = String(sheet.getRange(1, 1).getValue() || '').trim();
+  if (firstCell) {
+    return;
+  }
+
+  const headers = [
+    'Wpis (adres lub domena)',
+    'Typ',
+    'Aktywny',
+    'Źródło',
+    'Data dodania / Notatka'
+  ];
+
+  sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  sheet
+    .getRange(1, 1, 1, headers.length)
+    .setBackground('#edf5fd')
+    .setFontColor('#1a4d86')
+    .setFontWeight('bold')
+    .setVerticalAlignment('middle');
+  sheet.setRowHeight(1, 30);
+  sheet.setFrozenRows(1);
+
+  sheet.setColumnWidth(1, 290);
+  sheet.setColumnWidth(2, 110);
+  sheet.setColumnWidth(3, 90);
+  sheet.setColumnWidth(4, 150);
+  sheet.setColumnWidth(5, 290);
+
+  sheet
+    .getRange(2, 1, 1, 5)
+    .setValues([[
+      '@przyklad-spam.pl',
+      'Domena',
+      false,
+      'Przykład',
+      'Wpisz adres (jan@firma.pl) lub domenę (@firma.pl). Puste lub TRUE = aktywne.'
+    ]]);
+  sheet.getRange(2, 3).insertCheckboxes();
+  sheet.getRange(2, 1, 1, 5).setFontColor('#64748b').setFontStyle('italic');
+}
+
+function appendRowToBlacklistSheet_(sheet, normalizedValue, isActive, source, note) {
+  const nextRow = Math.max(2, sheet.getLastRow() + 1);
+  const typeLabel = detectBlacklistEntryType_(normalizedValue);
+  sheet.getRange(nextRow, 1, 1, 5).setValues([[
+    normalizedValue,
+    typeLabel,
+    Boolean(isActive),
+    source || 'Web App',
+    note || ''
+  ]]);
+  sheet.getRange(nextRow, 3).insertCheckboxes();
+  sheet.getRange(nextRow, 1, 1, 5).setFontColor('#1e293b').setFontStyle('normal');
+  return nextRow;
+}
+
+function parseSheetActiveFlag_(rawVal) {
+  if (rawVal === '' || rawVal === null || rawVal === undefined) {
+    return true;
+  }
+  if (typeof rawVal === 'boolean') {
+    return rawVal;
+  }
+  const s = String(rawVal).trim().toLowerCase();
+  if (s === 'false' || s === 'nie' || s === 'no' || s === '0' || s === 'off') {
+    return false;
+  }
+  return true;
+}
+
+function readSheetRows_(sheet) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) {
+    return [];
+  }
+
+  const values = sheet.getRange(2, 1, lastRow - 1, 5).getValues();
+  const entries = [];
+
+  for (let i = 0; i < values.length; i++) {
+    const rawEntry = values[i][0];
+    const norm = normalizeBlacklistEntry_(rawEntry);
+    if (!norm) continue;
+
+    const source = String(values[i][3] || '').trim();
+    const active = parseSheetActiveFlag_(values[i][2]);
+    if (norm === '@przyklad-spam.pl' && !active && source === 'Przykład') {
+      continue;
+    }
+
+    entries.push({
+      rowNumber: i + 2,
+      value: norm,
+      type: String(values[i][1] || '').trim() || detectBlacklistEntryType_(norm),
+      active: active,
+      source: source || 'Arkusz Google',
+      note: String(values[i][4] || '').trim()
+    });
+  }
+
+  return entries;
+}
+
+function loadSheetBlacklistEntries_() {
+  const sheetId = getBlacklistSheetId_();
+  if (!sheetId) return [];
+  const ss = SpreadsheetApp.openById(sheetId);
+  const sheetName = CONFIG.BLACKLIST_SHEET_NAME || 'Czarna lista';
+  const sheet = ss.getSheetByName(sheetName) || ss.getSheets()[0];
+  if (!sheet) return [];
+  return readSheetRows_(sheet);
+}
+
+function loadManagedBlacklistEntries_() {
+  const sheetId = getBlacklistSheetId_();
+  if (sheetId) {
+    try {
+      const sheetEntries = loadSheetBlacklistEntries_();
+      const activeOnly = sheetEntries.filter(function (e) { return e.active; }).map(function (e) { return e.value; });
+      saveDynamicBlacklistCache_(activeOnly);
+      return sheetEntries;
+    } catch (err) {
+      Logger.log('Ostrzeżenie: nie udało się odczytać Arkusza czarnej listy (%s), używam kopii ze Script Properties.', err.message);
+    }
+  }
+
+  return loadDynamicBlacklistCache_().map(function (val) {
+    return {
+      rowNumber: null,
+      value: val,
+      type: detectBlacklistEntryType_(val),
+      active: true,
+      source: 'Script Properties',
+      note: ''
+    };
+  });
+}
+
+function getStaticBlacklist_() {
+  return (CONFIG.BLACKLIST_SENDERS || [])
+    .map(normalizeBlacklistEntry_)
+    .filter(Boolean);
+}
+
+function loadDynamicBlacklistCache_() {
+  try {
+    const raw = PropertiesService.getScriptProperties().getProperty(PROP_KEYS.BLACKLIST);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr.map(normalizeBlacklistEntry_).filter(Boolean) : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveDynamicBlacklistCache_(list) {
+  const unique = [];
+  (list || []).forEach(function (item) {
+    const norm = normalizeBlacklistEntry_(item);
+    if (norm && unique.indexOf(norm) === -1) {
+      unique.push(norm);
+    }
+  });
+  unique.sort();
+  PropertiesService.getScriptProperties().setProperty(PROP_KEYS.BLACKLIST, JSON.stringify(unique));
+}
+
+function addBlacklistEntry_(entry, sourceLabel) {
+  const norm = normalizeBlacklistEntry_(entry);
+  if (!norm) {
+    return { status: 'invalid', value: '' };
+  }
+
+  const lock = LockService.getScriptLock();
+  lock.tryLock(5000);
+  try {
+    const sheetId = getBlacklistSheetId_();
+    const nowStamp = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd HH:mm');
+
+    if (sheetId) {
+      const ctx = ensureBlacklistSheetConnected_({ createIfMissing: false });
+      if (ctx && ctx.sheet) {
+        const rows = readSheetRows_(ctx.sheet);
+        const existing = rows.find(function (r) { return r.value === norm; });
+
+        if (existing) {
+          if (!existing.active) {
+            ctx.sheet.getRange(existing.rowNumber, 3).setValue(true);
+            ctx.sheet.getRange(existing.rowNumber, 5).setValue('Reaktywowano ' + nowStamp);
+            syncCacheFromSheet_(ctx.sheet);
+            return { status: 'reactivated', value: norm, storage: 'sheet' };
+          }
+          return { status: 'exists', value: norm, storage: 'sheet' };
+        }
+
+        appendRowToBlacklistSheet_(ctx.sheet, norm, true, sourceLabel || 'Web App', nowStamp);
+        syncCacheFromSheet_(ctx.sheet);
+        return { status: 'added', value: norm, storage: 'sheet' };
+      }
+    }
+
+    const list = loadDynamicBlacklistCache_();
+    if (list.indexOf(norm) !== -1) {
+      return { status: 'exists', value: norm, storage: 'properties' };
+    }
+    list.push(norm);
+    saveDynamicBlacklistCache_(list);
+    return { status: 'added', value: norm, storage: 'properties' };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function toggleBlacklistEntry_(entry, targetActive) {
+  const norm = normalizeBlacklistEntry_(entry);
+  if (!norm) return false;
+
+  const lock = LockService.getScriptLock();
+  lock.tryLock(5000);
+  try {
+    const sheetId = getBlacklistSheetId_();
+    if (!sheetId) return false;
+    const ctx = ensureBlacklistSheetConnected_({ createIfMissing: false });
+    if (!ctx || !ctx.sheet) return false;
+
+    const rows = readSheetRows_(ctx.sheet);
+    let updated = false;
+    rows.forEach(function (r) {
+      if (r.value === norm) {
+        ctx.sheet.getRange(r.rowNumber, 3).setValue(Boolean(targetActive));
+        updated = true;
+      }
+    });
+    if (updated) {
+      syncCacheFromSheet_(ctx.sheet);
+    }
+    return updated;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function removeBlacklistEntry_(entry) {
+  const norm = normalizeBlacklistEntry_(entry);
+  if (!norm) return false;
+
+  const lock = LockService.getScriptLock();
+  lock.tryLock(5000);
+  try {
+    const sheetId = getBlacklistSheetId_();
+    if (sheetId) {
+      const ctx = ensureBlacklistSheetConnected_({ createIfMissing: false });
+      if (ctx && ctx.sheet) {
+        const rows = readSheetRows_(ctx.sheet);
+        let removed = false;
+        for (let i = rows.length - 1; i >= 0; i--) {
+          if (rows[i].value === norm) {
+            ctx.sheet.deleteRow(rows[i].rowNumber);
+            removed = true;
+          }
+        }
+        if (removed) {
+          syncCacheFromSheet_(ctx.sheet);
+        }
+        return removed;
+      }
+    }
+
+    const list = loadDynamicBlacklistCache_();
+    const idx = list.indexOf(norm);
+    if (idx === -1) return false;
+    list.splice(idx, 1);
+    saveDynamicBlacklistCache_(list);
+    return true;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function syncCacheFromSheet_(sheet) {
+  const activeValues = readSheetRows_(sheet)
+    .filter(function (e) { return e.active; })
+    .map(function (e) { return e.value; });
+  saveDynamicBlacklistCache_(activeValues);
+}
+
+function getCombinedBlacklist_() {
+  const managedActive = loadManagedBlacklistEntries_()
+    .filter(function (e) { return e.active; })
+    .map(function (e) { return e.value; });
+  const merged = getStaticBlacklist_().concat(managedActive);
+  const unique = [];
+  merged.forEach(function (item) {
+    if (item && unique.indexOf(item) === -1) {
+      unique.push(item);
+    }
+  });
+  return unique;
+}
+
+function isBlacklistedSender_(fromHeader, senderEmail, blacklist) {
+  if (!blacklist || blacklist.length === 0) {
+    return false;
+  }
+  const email = (senderEmail || '').toLowerCase().trim();
+  const fromLower = (fromHeader || '').toLowerCase();
+  const domainPart = email.indexOf('@') !== -1 ? email.split('@')[1] : '';
+
+  return blacklist.some(function (rawRule) {
+    const rule = normalizeBlacklistEntry_(rawRule);
+    if (!rule) return false;
+    if (rule.charAt(0) === '@') {
+      const targetDomain = rule.slice(1);
+      return domainPart === targetDomain || domainPart.endsWith('.' + targetDomain);
+    }
+    return email === rule || fromLower.indexOf(rule) !== -1;
+  });
+}
+
+// ============================================================================
+// PANEL WEB APP (doGet) — NATYCHMIASTOWA 1-KLIK BLOKADA + GOOGLE SHEETS
+// ============================================================================
+
+/**
+ * Punkt wejścia Aplikacji internetowej (Web App):
+ *   - `quick_block`: natychmiastowo dodaje adres email do czarnej listy w Google Sheets
+ *     (z opcją 1-klik rozszerzenia na całą domenę lub cofnięcia)
+ *   - `manage` / `add` / `toggle` / `remove` / `create_sheet`: pełne zarządzanie
+ *   - Auto-zapis własnego adresu `/exec` w `WEB_APP_URL` przy pierwszym otwarciu.
  */
 function doGet(e) {
   const params = (e && e.parameter) ? e.parameter : {};
@@ -1228,70 +2238,191 @@ function doGet(e) {
     ).setTitle('Gmail AI Triage — Brak dostępu');
   }
 
-  const action = (params.action || 'manage').toLowerCase();
-  const webAppUrl = getWebAppUrl_() || ScriptApp.getService().getUrl();
-  let noticeHtml = '';
+  // Automatyczne podpięcie WEB_APP_URL przy pierwszym otwarciu produkcyjnego adresu /exec
+  let autoConnectNotice = '';
+  const serviceUrl = getDeployedServiceExecUrl_();
+  const props = PropertiesService.getScriptProperties();
+  if (serviceUrl && !(props.getProperty(PROP_KEYS.WEB_APP_URL) || '').trim()) {
+    props.setProperty(PROP_KEYS.WEB_APP_URL, serviceUrl);
+    autoConnectNotice =
+      '<div class="alert alert-ok">Automatycznie połączono adres Web App (<code>WEB_APP_URL</code>). ' +
+      'Przyciski 1-klik <strong>⊘</strong> w kolejnych raportach email są już aktywne!</div>';
+  }
 
+  const webAppUrl = getWebAppUrl_() || serviceUrl || '';
+  const action = (params.action || 'manage').toLowerCase();
+  let noticeHtml = autoConnectNotice;
+
+  // NATYCHMIASTOWA 1-KLIK BLOKADA ADRESU Z RAPORTU EMAIL -> ZAPIS PROSTO DO GOOGLE SHEETS
+  if (action === 'quick_block') {
+    const email = normalizeBlacklistEntry_(params.email || '');
+    const domain = normalizeBlacklistEntry_(params.domain || '');
+    const senderLabel = (params.sender || '').trim();
+    const manageUrl = buildWebAppLink_(webAppUrl, { action: 'manage', token: expectedToken });
+
+    if (!email) {
+      noticeHtml += '<div class="alert alert-err">Brak prawidłowego adresu email do zablokowania.</div>';
+    } else {
+      // Jeśli Arkusz Google nie był jeszcze utworzony, utwórz go automatycznie przed zapisem
+      if (!getBlacklistSheetId_()) {
+        try {
+          ensureBlacklistSheetConnected_({ createIfMissing: true });
+        } catch (err) {
+          Logger.log('Nie udało się automatycznie utworzyć Arkusza Google w quick_block: %s', err.message);
+        }
+      }
+      const addRes = addBlacklistEntry_(email, 'Raport (1-klik)');
+      const sheetId = getBlacklistSheetId_();
+      const sheetUrl = sheetId ? buildSpreadsheetUrl_(sheetId) : '';
+      const storageTxt = addRes.storage === 'sheet' ? ' w <strong>Arkuszu Google</strong>' : '';
+      const statusMsg =
+        addRes.status === 'added'
+          ? 'Automatycznie dodano adres <strong>' + escapeHtml_(addRes.value) + '</strong> do czarnej listy' + storageTxt + '.'
+          : addRes.status === 'reactivated'
+            ? 'Ponownie włączono adres <strong>' + escapeHtml_(addRes.value) + '</strong> na czarnej liście' + storageTxt + '.'
+            : 'Adres <strong>' + escapeHtml_(addRes.value) + '</strong> już znajdował się na aktywnej czarnej liście' + storageTxt + '.';
+
+      const blockDomainUrl = domain
+        ? buildWebAppLink_(webAppUrl, { action: 'add', value: domain, src: 'email', token: expectedToken })
+        : '';
+      const undoUrl = buildWebAppLink_(webAppUrl, { action: 'remove', value: addRes.value, token: expectedToken });
+
+      const body =
+        noticeHtml +
+        '<div class="card">' +
+        '<div class="eyebrow">Gmail AI Triage · Czarna lista</div>' +
+        '<h2>Adres dodany do czarnej listy</h2>' +
+        '<div class="alert alert-ok">' + statusMsg + ' Od teraz maile od tego nadawcy będą pomijane w raportach.</div>' +
+        (senderLabel ? '<p class="muted">Nadawca: <strong>' + escapeHtml_(senderLabel) + '</strong></p>' : '') +
+        '<div class="btn-row">' +
+        (blockDomainUrl
+          ? '<a class="btn btn-primary" target="_top" href="' +
+            escapeHtml_(blockDomainUrl) +
+            '">Zablokuj też całą domenę: ' +
+            escapeHtml_(domain) +
+            '</a>'
+          : '') +
+        '<a class="btn btn-outline-danger" target="_top" href="' +
+        escapeHtml_(undoUrl) +
+        '">Cofnij (usuń adres)</a>' +
+        (sheetUrl
+          ? '<a class="btn btn-secondary" target="_blank" rel="noopener noreferrer" href="' +
+            escapeHtml_(sheetUrl) +
+            '">Otwórz Arkusz Google ↗</a>'
+          : '') +
+        '</div>' +
+        '<div style="margin-top:16px;"><a class="link" target="_top" href="' +
+        escapeHtml_(manageUrl) +
+        '">← Przejdź do pełnej czarnej listy</a></div>' +
+        '</div>';
+
+      return HtmlService.createHtmlOutput(buildWebAppPage_('Zablokowano adres', body))
+        .setTitle('Gmail AI Triage — Zablokowano adres');
+    }
+  }
+
+  // Zgodność wsteczna dla starszych raportów z akcją add_prompt
   if (action === 'add_prompt') {
     const email = normalizeBlacklistEntry_(params.email || '');
     const domain = normalizeBlacklistEntry_(params.domain || '');
-    const addEmailUrl = buildWebAppLink_(webAppUrl, { action: 'add', value: email, token: expectedToken });
-    const addDomainUrl = buildWebAppLink_(webAppUrl, { action: 'add', value: domain, token: expectedToken });
+    const senderLabel = (params.sender || '').trim();
+    const addEmailUrl = buildWebAppLink_(webAppUrl, { action: 'add', value: email, src: 'email', token: expectedToken });
+    const addDomainUrl = buildWebAppLink_(webAppUrl, { action: 'add', value: domain, src: 'email', token: expectedToken });
     const manageUrl = buildWebAppLink_(webAppUrl, { action: 'manage', token: expectedToken });
 
     const body =
+      noticeHtml +
       '<div class="card">' +
-      '<h2>🚫 Dodaj do czarnej listy triage</h2>' +
-      '<p class="muted">Wybierz, czy chcesz ukryć w przyszłych raportach wyłącznie ten konkretny adres, czy całą domenę:</p>' +
+      '<div class="eyebrow">Gmail AI Triage · Czarna lista</div>' +
+      '<h2>Pomiń nadawcę lub domenę w raportach</h2>' +
+      (senderLabel ? '<p class="muted">Nadawca: <strong>' + escapeHtml_(senderLabel) + '</strong></p>' : '') +
       '<div class="btn-group">' +
-      (email
-        ? '<a class="btn btn-danger" href="' +
-          escapeHtml_(addEmailUrl) +
-          '">Zablokuj adres: ' +
-          escapeHtml_(email) +
-          '</a>'
-        : '') +
       (domain
-        ? '<a class="btn btn-warn" href="' +
+        ? '<a class="btn btn-primary" target="_top" href="' +
           escapeHtml_(addDomainUrl) +
-          '">Zablokuj całą domenę: ' +
+          '">Pomiń całą domenę: ' +
           escapeHtml_(domain) +
           '</a>'
         : '') +
+      (email
+        ? '<a class="btn btn-secondary" target="_top" href="' +
+          escapeHtml_(addEmailUrl) +
+          '">Pomiń tylko adres: ' +
+          escapeHtml_(email) +
+          '</a>'
+        : '') +
       '</div>' +
-      '<div style="margin-top:16px;"><a class="link" href="' +
+      '<div style="margin-top:16px;"><a class="link" target="_top" href="' +
       escapeHtml_(manageUrl) +
-      '">← Przejdź do pełnej listy i zarządzania</a></div>' +
+      '">← Przejdź do pełnej czarnej listy</a></div>' +
       '</div>';
 
     return HtmlService.createHtmlOutput(buildWebAppPage_('Dodaj do czarnej listy', body))
       .setTitle('Gmail AI Triage — Dodaj do czarnej listy');
   }
 
-  if (action === 'add' && params.value) {
-    const normalized = normalizeBlacklistEntry_(params.value);
-    if (normalized) {
-      const added = addBlacklistEntry_(normalized);
-      noticeHtml = added
-        ? '<div class="alert alert-ok">Dodano <strong>' +
-          escapeHtml_(normalized) +
-          '</strong> do czarnej listy triage. Od teraz maile pasujące do tego wpisu nie będą widoczne w raportach.</div>'
-        : '<div class="alert alert-info">Wpis <strong>' +
-          escapeHtml_(normalized) +
-          '</strong> już znajdował się na czarnej liście.</div>';
+  if (action === 'create_sheet') {
+    try {
+      const sheetRes = ensureBlacklistSheetConnected_({ createIfMissing: true });
+      noticeHtml +=
+        '<div class="alert alert-ok">Połączono Arkusz Google: ' +
+        '<a class="link" target="_blank" rel="noopener noreferrer" href="' +
+        escapeHtml_(sheetRes.sheetUrl) +
+        '"><strong>Otwórz Arkusz czarnej listy ↗</strong></a>' +
+        (sheetRes.migratedCount > 0 ? ' (przeniesiono wpisów: ' + sheetRes.migratedCount + ')' : '') +
+        '</div>';
+    } catch (err) {
+      noticeHtml +=
+        '<div class="alert alert-err">Nie udało się utworzyć Arkusza Google: ' +
+        escapeHtml_(err.message) +
+        '. Sprawdź uprawnienia w Apps Script i uruchom <code>setupBlacklistSheet()</code>.</div>';
     }
+  } else if (action === 'add' && params.value) {
+    const sourceLabel = params.src === 'email' ? 'Raport (1-klik)' : 'Panel Web App';
+    const addRes = addBlacklistEntry_(params.value, sourceLabel);
+    if (addRes.status === 'added') {
+      noticeHtml +=
+        '<div class="alert alert-ok">Dodano <strong>' +
+        escapeHtml_(addRes.value) +
+        '</strong> do czarnej listy' +
+        (addRes.storage === 'sheet' ? ' (zapisano w Arkuszu Google)' : '') +
+        '.</div>';
+    } else if (addRes.status === 'reactivated') {
+      noticeHtml +=
+        '<div class="alert alert-ok">Ponownie włączono wpis <strong>' +
+        escapeHtml_(addRes.value) +
+        '</strong> na czarnej liście.</div>';
+    } else if (addRes.status === 'exists') {
+      noticeHtml +=
+        '<div class="alert alert-info">Wpis <strong>' +
+        escapeHtml_(addRes.value) +
+        '</strong> już znajduje się na aktywnej czarnej liście.</div>';
+    } else {
+      noticeHtml += '<div class="alert alert-err">Podany adres lub domena jest nieprawidłowy.</div>';
+    }
+  } else if (action === 'toggle' && params.value) {
+    const targetActive = String(params.active || '').toLowerCase() === 'true';
+    const normalized = normalizeBlacklistEntry_(params.value);
+    const ok = toggleBlacklistEntry_(normalized, targetActive);
+    noticeHtml += ok
+      ? '<div class="alert alert-ok">Zmieniono status <strong>' +
+        escapeHtml_(normalized) +
+        '</strong> na: <strong>' +
+        (targetActive ? 'Aktywny' : 'Wyłączony') +
+        '</strong>.</div>'
+      : '<div class="alert alert-info">Nie udało się zmienić statusu wpisu <strong>' +
+        escapeHtml_(normalized) +
+        '</strong>.</div>';
   } else if (action === 'remove' && params.value) {
     const normalized = normalizeBlacklistEntry_(params.value);
-    if (normalized) {
-      const removed = removeBlacklistEntry_(normalized);
-      noticeHtml = removed
-        ? '<div class="alert alert-ok">Usunięto <strong>' +
-          escapeHtml_(normalized) +
-          '</strong> z czarnej listy triage.</div>'
-        : '<div class="alert alert-info">Nie znaleziono wpisu <strong>' +
-          escapeHtml_(normalized) +
-          '</strong> na dynamicznej czarnej liście.</div>';
-    }
+    const removed = removeBlacklistEntry_(normalized);
+    noticeHtml += removed
+      ? '<div class="alert alert-ok">Usunięto <strong>' +
+        escapeHtml_(normalized) +
+        '</strong> z czarnej listy.</div>'
+      : '<div class="alert alert-info">Nie znaleziono wpisu <strong>' +
+        escapeHtml_(normalized) +
+        '</strong>.</div>';
   }
 
   return HtmlService.createHtmlOutput(
@@ -1300,21 +2431,60 @@ function doGet(e) {
 }
 
 function renderBlacklistManagerBody_(webAppUrl, token, noticeHtml) {
-  const dynamicList = loadDynamicBlacklist_();
+  const entries = loadManagedBlacklistEntries_();
   const staticList = getStaticBlacklist_();
+  const sheetId = getBlacklistSheetId_();
+  const sheetUrl = sheetId ? buildSpreadsheetUrl_(sheetId) : '';
+  const createSheetUrl = buildWebAppLink_(webAppUrl, { action: 'create_sheet', token: token });
 
-  let dynamicRows = '';
-  if (dynamicList.length === 0) {
-    dynamicRows = '<tr><td colspan="2" class="muted">Brak dynamicznych wpisów. Dodaj adres lub domenę powyżej albo kliknij 🚫 w raporcie.</td></tr>';
+  const sheetBanner = sheetUrl
+    ? '<div class="sheet-bar">' +
+      '<span>Połączono z <strong>Arkusze Google</strong> — zmiany synchronizują się od razu.</span>' +
+      '<a class="btn btn-sm btn-secondary" target="_blank" rel="noopener noreferrer" href="' +
+      escapeHtml_(sheetUrl) +
+      '">Otwórz Arkusz ↗</a>' +
+      '</div>'
+    : '<div class="sheet-bar sheet-bar-warn">' +
+      '<span>Arkusz Google nie jest jeszcze podłączony (wpisy zapisują się w Script Properties).</span>' +
+      '<a class="btn btn-sm btn-primary" target="_top" href="' +
+      escapeHtml_(createSheetUrl) +
+      '">+ Utwórz Arkusz Google</a>' +
+      '</div>';
+
+  let rowsHtml = '';
+  if (entries.length === 0) {
+    rowsHtml =
+      '<tr><td colspan="4" class="muted" style="padding:14px 4px;">Brak wpisów na czarnej liście. Dodaj adres lub domenę powyżej albo kliknij <strong>⊘</strong> w raporcie email.</td></tr>';
   } else {
-    dynamicList.forEach(function (entry) {
-      const removeUrl = buildWebAppLink_(webAppUrl, { action: 'remove', value: entry, token: token });
-      dynamicRows +=
+    entries.forEach(function (entry) {
+      const removeUrl = buildWebAppLink_(webAppUrl, { action: 'remove', value: entry.value, token: token });
+      const toggleUrl = buildWebAppLink_(webAppUrl, {
+        action: 'toggle',
+        value: entry.value,
+        active: entry.active ? 'false' : 'true',
+        token: token
+      });
+      const statusBadge = entry.active
+        ? '<span class="pill pill-on">Aktywny</span>'
+        : '<span class="pill pill-off">Wyłączony</span>';
+
+      rowsHtml +=
         '<tr>' +
-        '<td><code>' + escapeHtml_(entry) + '</code></td>' +
-        '<td style="text-align:right;"><a class="btn btn-sm btn-outline-danger" href="' +
+        '<td><code>' + escapeHtml_(entry.value) + '</code></td>' +
+        '<td class="muted">' + escapeHtml_(entry.type) + '</td>' +
+        '<td>' + statusBadge + '</td>' +
+        '<td style="text-align:right;white-space:nowrap;">' +
+        (sheetUrl
+          ? '<a class="btn btn-sm btn-ghost" target="_top" href="' +
+            escapeHtml_(toggleUrl) +
+            '">' +
+            (entry.active ? 'Wyłącz' : 'Włącz') +
+            '</a> '
+          : '') +
+        '<a class="btn btn-sm btn-outline-danger" target="_top" href="' +
         escapeHtml_(removeUrl) +
-        '">Usuń</a></td>' +
+        '">Usuń</a>' +
+        '</td>' +
         '</tr>';
     });
   }
@@ -1335,19 +2505,23 @@ function renderBlacklistManagerBody_(webAppUrl, token, noticeHtml) {
       '</div>';
   }
 
+  const activeCount = entries.filter(function (e) { return e.active; }).length;
+
   return (
     noticeHtml +
     '<div class="card">' +
-    '<h2>⚙️ Czarna lista Gmail AI Triage</h2>' +
-    '<p class="muted">Maile od poniższych adresów lub domen (np. <code>@stomatologiapark.pl</code>) są całkowicie pomijane podczas triage i nie pojawiają się w raportach.</p>' +
-    '<form method="get" action="' + escapeHtml_(webAppUrl) + '" class="add-form">' +
+    '<div class="eyebrow">Gmail AI Triage · Zarządzanie domenami i adresami</div>' +
+    '<h2>Czarna lista raportów</h2>' +
+    '<p class="muted">Wiadomości od poniższych adresów lub domen (np. <code>@stomatologiapark.pl</code> lub <code>sklep.pl</code>) są automatycznie pomijane w raportach.</p>' +
+    sheetBanner +
+    '<form method="get" target="_top" action="' + escapeHtml_(webAppUrl) + '" class="add-form">' +
     '<input type="hidden" name="action" value="add">' +
     '<input type="hidden" name="token" value="' + escapeHtml_(token) + '">' +
-    '<input type="text" name="value" placeholder="np. @stomatologiapark.pl lub nazwa@domena.pl" required>' +
+    '<input type="text" name="value" placeholder="np. @stomatologiapark.pl lub newsletter@firma.pl" required>' +
     '<button type="submit" class="btn btn-primary">+ Dodaj</button>' +
     '</form>' +
-    '<h3>Aktywne wpisy (' + dynamicList.length + ')</h3>' +
-    '<table><tbody>' + dynamicRows + '</tbody></table>' +
+    '<h3>Wpisy na czarnej liście (aktywne: ' + activeCount + ' / ' + entries.length + ')</h3>' +
+    '<table><tbody>' + rowsHtml + '</tbody></table>' +
     '</div>' +
     staticSection
   );
@@ -1359,128 +2533,67 @@ function buildWebAppPage_(title, bodyHtml) {
     '<meta name="viewport" content="width=device-width,initial-scale=1">' +
     '<title>' + escapeHtml_(title) + '</title>' +
     '<style>' +
-    'body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Arial,sans-serif;background:#f8f9fa;color:#202124;margin:0;padding:24px;}' +
-    '.wrap{max-width:640px;margin:0 auto;}' +
-    '.card{background:#fff;border:1px solid #dadce0;border-radius:10px;padding:20px;margin-bottom:16px;box-shadow:0 1px 3px rgba(0,0,0,0.05);}' +
-    'h2{margin:0 0 8px 0;font-size:19px;} h3{margin:18px 0 8px 0;font-size:14px;color:#3c4043;}' +
-    '.muted{color:#5f6368;font-size:13px;}' +
-    '.alert{padding:10px 14px;border-radius:8px;margin-bottom:14px;font-size:13px;}' +
-    '.alert-ok{background:#e6f4ea;border:1px solid #ceead6;color:#137333;}' +
-    '.alert-info{background:#e8f0fe;border:1px solid #aecbfa;color:#174ea6;}' +
-    '.alert-err{background:#fce8e6;border:1px solid #f6aea9;color:#c5221f;}' +
-    '.add-form{display:flex;gap:8px;margin:14px 0;}' +
-    '.add-form input[type=text]{flex:1;padding:8px 10px;border:1px solid #dadce0;border-radius:6px;font-size:13px;}' +
-    '.btn-group{display:flex;flex-direction:column;gap:10px;margin-top:14px;}' +
-    '.btn{display:inline-block;padding:9px 14px;border-radius:6px;font-size:13px;font-weight:600;text-decoration:none;border:none;cursor:pointer;text-align:center;}' +
-    '.btn-sm{padding:4px 10px;font-size:12px;}' +
-    '.btn-primary{background:#1a73e8;color:#fff;}' +
-    '.btn-danger{background:#c5221f;color:#fff;}' +
-    '.btn-warn{background:#e37400;color:#fff;}' +
-    '.btn-outline-danger{background:#fff;color:#c5221f;border:1px solid #f6aea9;}' +
-    '.link{color:#1a73e8;text-decoration:none;font-size:13px;}' +
-    'table{width:100%;border-collapse:collapse;font-size:13px;}' +
-    'td{padding:8px 4px;border-bottom:1px solid #eceff1;}' +
-    'code{background:#f1f3f4;padding:2px 6px;border-radius:4px;font-size:12px;}' +
+    'body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif;background:#f7f8fa;color:#1e293b;margin:0;padding:24px 14px;}' +
+    '.wrap{max-width:680px;margin:0 auto;}' +
+    '.card{background:#fff;border:1px solid #e6e9ef;border-right:4px solid #6ba8e5;border-radius:8px;padding:20px;margin-bottom:16px;}' +
+    '.eyebrow{font-size:10.5px;font-weight:600;letter-spacing:0.8px;text-transform:uppercase;color:#64748b;margin-bottom:4px;}' +
+    'h2{margin:0 0 8px 0;font-size:18px;color:#0f172a;} h3{margin:18px 0 8px 0;font-size:13px;color:#334155;}' +
+    '.muted{color:#64748b;font-size:13px;line-height:1.45;}' +
+    '.sheet-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;background:#edf5fd;border-right:3px solid #6ba8e5;border-radius:6px;padding:9px 12px;margin:12px 0;font-size:12.5px;color:#1a4d86;}' +
+    '.sheet-bar-warn{background:#f7f2e7;border-right-color:#cfb78a;color:#6d5227;}' +
+    '.alert{padding:10px 12px;border-radius:6px;margin-bottom:12px;font-size:13px;line-height:1.45;}' +
+    '.alert-ok{background:#edf7f1;border-right:3px solid #4fa874;color:#1b5e38;}' +
+    '.alert-info{background:#edf5fd;border-right:3px solid #6ba8e5;color:#1a4d86;}' +
+    '.alert-err{background:#fdf2f2;border-right:3px solid #d97777;color:#992b2b;}' +
+    '.add-form{display:flex;gap:8px;margin:12px 0;}' +
+    '.add-form input[type=text]{flex:1;padding:8px 10px;border:1px solid #cbd5e1;border-radius:5px;font-size:13px;color:#0f172a;}' +
+    '.btn-group{display:flex;flex-direction:column;gap:8px;margin-top:14px;}' +
+    '.btn-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;}' +
+    '.btn{display:inline-block;padding:8px 12px;border-radius:5px;font-size:12.5px;font-weight:600;text-decoration:none;border:1px solid transparent;cursor:pointer;text-align:center;white-space:nowrap;}' +
+    '.btn-sm{padding:4px 9px;font-size:11.5px;}' +
+    '.btn-primary{background:#edf5fd;color:#1a4d86;border-color:#c5ddf6;}' +
+    '.btn-secondary{background:#f7f2e7;color:#6d5227;border-color:#e2d4ba;}' +
+    '.btn-ghost{background:#f8fafc;color:#475569;border-color:#dbe2ea;}' +
+    '.btn-outline-danger{background:#fff;color:#9f3a38;border-color:#eccaca;}' +
+    '.pill{display:inline-block;padding:2px 7px;border-radius:8px;font-size:11px;font-weight:600;}' +
+    '.pill-on{background:#edf5fd;color:#1a4d86;}' +
+    '.pill-off{background:#f1f5f9;color:#64748b;}' +
+    '.link{color:#1a4d86;text-decoration:none;font-size:12.5px;}' +
+    'table{width:100%;border-collapse:collapse;font-size:12.5px;}' +
+    'td{padding:7px 4px;border-bottom:1px solid #eef2f6;}' +
+    'code{background:#f1f5f9;color:#1e293b;padding:2px 5px;border-radius:4px;font-size:12px;}' +
     '</style></head><body><div class="wrap">' +
     bodyHtml +
     '</div></body></html>'
   );
 }
 
-function normalizeBlacklistEntry_(value) {
-  return String(value || '').trim().toLowerCase();
-}
-
-function getStaticBlacklist_() {
-  return (CONFIG.BLACKLIST_SENDERS || [])
-    .map(normalizeBlacklistEntry_)
-    .filter(Boolean);
-}
-
-function loadDynamicBlacklist_() {
+function getDeployedServiceExecUrl_() {
   try {
-    const raw = PropertiesService.getScriptProperties().getProperty(PROP_KEYS.BLACKLIST);
-    const arr = raw ? JSON.parse(raw) : [];
-    return Array.isArray(arr) ? arr.map(normalizeBlacklistEntry_).filter(Boolean) : [];
+    const raw = (ScriptApp.getService().getUrl() || '').trim();
+    const clean = raw.split('?')[0].replace(/\/+$/, '');
+    return /\/exec$/i.test(clean) ? clean : '';
   } catch (e) {
-    return [];
+    return '';
   }
-}
-
-function saveDynamicBlacklist_(list) {
-  const unique = [];
-  list.forEach(function (item) {
-    const norm = normalizeBlacklistEntry_(item);
-    if (norm && unique.indexOf(norm) === -1) {
-      unique.push(norm);
-    }
-  });
-  unique.sort();
-  PropertiesService.getScriptProperties().setProperty(PROP_KEYS.BLACKLIST, JSON.stringify(unique));
-}
-
-function addBlacklistEntry_(entry) {
-  const norm = normalizeBlacklistEntry_(entry);
-  if (!norm) return false;
-  const list = loadDynamicBlacklist_();
-  if (list.indexOf(norm) !== -1) return false;
-  list.push(norm);
-  saveDynamicBlacklist_(list);
-  return true;
-}
-
-function removeBlacklistEntry_(entry) {
-  const norm = normalizeBlacklistEntry_(entry);
-  if (!norm) return false;
-  const list = loadDynamicBlacklist_();
-  const idx = list.indexOf(norm);
-  if (idx === -1) return false;
-  list.splice(idx, 1);
-  saveDynamicBlacklist_(list);
-  return true;
-}
-
-function getCombinedBlacklist_() {
-  const merged = getStaticBlacklist_().concat(loadDynamicBlacklist_());
-  const unique = [];
-  merged.forEach(function (item) {
-    if (item && unique.indexOf(item) === -1) {
-      unique.push(item);
-    }
-  });
-  return unique;
-}
-
-/**
- * Sprawdza, czy nadawca lub jego domena pasuje do czarnej listy triage.
- * Obsługuje: dokładny adres (`jan@domena.pl`), domenę z `@` (`@stomatologiapark.pl`)
- * oraz samą nazwę domeny (`stomatologiapark.pl`, w tym subdomeny).
- */
-function isBlacklistedSender_(fromHeader, senderEmail, blacklist) {
-  if (!blacklist || blacklist.length === 0) {
-    return false;
-  }
-  const email = (senderEmail || '').toLowerCase().trim();
-  const fromLower = (fromHeader || '').toLowerCase();
-  const domainPart = email.indexOf('@') !== -1 ? email.split('@')[1] : '';
-
-  return blacklist.some(function (rule) {
-    if (!rule) return false;
-    if (rule.charAt(0) === '@') {
-      const targetDomain = rule.slice(1);
-      return domainPart === targetDomain || domainPart.endsWith('.' + targetDomain);
-    }
-    if (rule.indexOf('@') !== -1) {
-      return email === rule || fromLower.indexOf(rule) !== -1;
-    }
-    return domainPart === rule || domainPart.endsWith('.' + rule);
-  });
 }
 
 function getWebAppUrl_() {
-  const propUrl = PropertiesService.getScriptProperties().getProperty(PROP_KEYS.WEB_APP_URL);
-  const url = (propUrl || CONFIG.WEB_APP_URL || '').trim();
-  return url;
+  const props = PropertiesService.getScriptProperties();
+  const propUrl = (props.getProperty(PROP_KEYS.WEB_APP_URL) || '').trim();
+  const configured = (propUrl || CONFIG.WEB_APP_URL || '').trim().split('?')[0].replace(/\/+$/, '');
+  if (configured) {
+    return configured;
+  }
+  const detected = getDeployedServiceExecUrl_();
+  if (detected) {
+    try {
+      props.setProperty(PROP_KEYS.WEB_APP_URL, detected);
+    } catch (e) {
+      // Ignoruj ewentualny błąd zapisu w trybie tylko do odczytu
+    }
+  }
+  return detected;
 }
 
 function getOrCreateWebAppToken_() {
