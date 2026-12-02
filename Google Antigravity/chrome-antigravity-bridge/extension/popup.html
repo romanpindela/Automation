@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Antigravity Chrome Bridge</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div class="title-row">
+        <span class="logo-dot" id="statusDot"></span>
+        <div>
+          <h1>Antigravity Bridge</h1>
+          <p class="subtitle" id="statusText">Sprawdzanie statusu...</p>
+        </div>
+      </div>
+      <label class="switch" title="Włącz lub wyłącz sterowanie przeglądarką">
+        <input type="checkbox" id="enabledToggle" />
+        <span class="slider"></span>
+      </label>
+    </header>
+
+    <div class="error-banner hidden" id="errorBanner"></div>
+
+    <section class="card">
+      <h2>Połączenie lokalne (MCP)</h2>
+      <div class="field">
+        <label for="portInput">Port WebSocket (127.0.0.1)</label>
+        <input type="number" id="portInput" min="1024" max="65535" value="9229" />
+      </div>
+      <div class="field">
+        <label for="tokenInput">Token autoryzacyjny</label>
+        <div class="token-row">
+          <input type="password" id="tokenInput" placeholder="Wklej token z config.json" autocomplete="off" />
+          <button type="button" id="toggleTokenBtn" class="btn-icon" title="Pokaż / ukryj token">👁</button>
+        </div>
+      </div>
+      <label class="checkbox-row">
+        <input type="checkbox" id="scriptingToggle" />
+        <span>Zezwalaj na odczyt i skrypty na stronach (tryb rozszerzony)</span>
+      </label>
+      <div class="actions">
+        <button type="button" id="saveBtn" class="btn-primary">Zapisz i połącz</button>
+        <button type="button" id="reconnectBtn" class="btn-secondary">Odśwież</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h2>Ostatnie polecenia</h2>
+        <button type="button" id="clearLogsBtn" class="btn-link">Wyczyść</button>
+      </div>
+      <ul class="log-list" id="logList">
+        <li class="log-empty">Brak zarejestrowanych poleceń.</li>
+      </ul>
+    </section>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>
