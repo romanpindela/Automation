@@ -80,7 +80,7 @@ W pliku `Gmail-AI-Triage.js` w sekcji `CONFIG.VIP_SENDERS` możesz dopisać konk
 
 | Opcja | Domyślna wartość | Opis |
 |---|---|---|
-| `GEMINI_MODEL` | `'gemini-3.8-flash'` | Model Gemini API używany do klasyfikacji. |
+| `GEMINI_MODELS` | `['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']` | Kolejność modeli Gemini API z automatycznym retry i fallbackiem przy HTTP 503/429. |
 | `SCHEDULE_HOURS` | `[6, 13, 18]` | Godziny codziennych uruchomień (strefa `Europe/Warsaw`). |
 | `INCLUDE_IMPORTANT_IN_SUMMARY` | `true` | Czy w podsumowaniu pokazywać także listę istotnych maili zostawionych w Inbox. |
 | `SEND_EMPTY_SUMMARY` | `false` | Czy wysyłać raport, gdy w danym przebiegu nic nie zarchiwizowano. |

@@ -27,7 +27,7 @@
  *     treści maili po stronie serwerów Gemini.
  *
  * Autor:   Roman Pindela (roman.pindela@gmail.com)
- * Wersja:  1.0.0
+ * Wersja:  1.1.0
  * Licencja: MIT
  */
 
@@ -36,10 +36,16 @@
 // ============================================================================
 
 const CONFIG = {
-  // Model Gemini API (aktualna rodzina 3.8 / 3.5 — szybki i precyzyjny)
-  GEMINI_MODEL: 'gemini-3.8-flash',
+  // Lista modeli Gemini API w kolejności priorytetu (automatyczny fallback przy HTTP 503 / 429)
+  GEMINI_MODELS: [
+    'gemini-3.8-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite'
+  ],
   GEMINI_API_URL: 'https://generativelanguage.googleapis.com/v1beta/interactions',
   GEMINI_API_REVISION: '2026-05-20',
+  RETRY_ATTEMPTS_PER_MODEL: 2,
+  RETRY_BASE_DELAY_MS: 2000,
 
   // Godziny codziennego uruchamiania (strefa Europe/Warsaw)
   SCHEDULE_HOURS: [6, 13, 18],
@@ -244,18 +250,30 @@ function executeTriage_(options) {
     }
   });
 
-  // 2. Klasyfikacja paczkami przez Gemini AI
+  // 2. Klasyfikacja paczkami przez Gemini AI (z retry + fallback modeli przy 503/429)
+  let lastUsedModel = CONFIG.GEMINI_MODELS[0];
+
   for (let i = 0; i < toClassify.length; i += CONFIG.BATCH_SIZE) {
     const batch = toClassify.slice(i, i + CONFIG.BATCH_SIZE);
-    const decisions = classifyBatchWithGemini_(batch, apiKey);
+    const batchResult = classifyBatchWithGemini_(batch, apiKey);
+    const decisions = batchResult.decisions || {};
+    if (batchResult.modelUsed) {
+      lastUsedModel = batchResult.modelUsed;
+    }
 
     batch.forEach(function (item) {
-      const decision = decisions[item.threadId] || {
-        action: 'KEEP_IMPORTANT',
-        category: 'Nieokreślone (bezpieczne pozostawienie)',
-        summary: 'Brak jednoznacznej decyzji AI — pozostawiono w Odebranych dla bezpieczeństwa.',
-        confidence: 0
-      };
+      const decision = decisions[item.threadId];
+
+      if (!decision) {
+        importantItems.push({
+          item: item,
+          category: 'Nieokreślone (bezpieczne pozostawienie)',
+          reason: 'Brak jednoznacznej decyzji AI (np. chwilowy błąd API) — pozostawiono w Odebranych do ponownej oceny.',
+          confidence: 0,
+          skipProcessedMark: true
+        });
+        return;
+      }
 
       const shouldArchive =
         decision.action === 'ARCHIVE_NOTIFICATION' &&
@@ -296,6 +314,9 @@ function executeTriage_(options) {
     });
 
     importantItems.forEach(function (entry) {
+      if (entry.skipProcessedMark) {
+        return; // Zostaw do ponownej oceny przy kolejnym uruchomieniu
+      }
       try {
         entry.item.thread.addLabel(labels.important);
         processedMap[entry.item.threadId] = entry.item.lastMessageId;
@@ -318,7 +339,8 @@ function executeTriage_(options) {
       archivedItems: archivedItems,
       importantItems: importantItems,
       dryRun: dryRun,
-      runDate: startTime
+      runDate: startTime,
+      modelUsed: lastUsedModel
     });
   }
 
@@ -496,60 +518,98 @@ function classifyBatchWithGemini_(batch, apiKey) {
     required: ['results']
   };
 
-  const requestBody = {
-    model: CONFIG.GEMINI_MODEL,
-    system_instruction: systemInstruction,
-    input: userPrompt,
-    store: false,
-    response_format: {
-      type: 'text',
-      mime_type: 'application/json',
-      schema: responseSchema
-    }
-  };
+  const models = CONFIG.GEMINI_MODELS || ['gemini-3.8-flash'];
+  const maxAttempts = Math.max(1, CONFIG.RETRY_ATTEMPTS_PER_MODEL || 2);
+  const baseDelayMs = CONFIG.RETRY_BASE_DELAY_MS || 2000;
+  const retryableCodes = [429, 500, 502, 503, 504];
 
-  const options = {
-    method: 'post',
-    contentType: 'application/json',
-    headers: {
-      'x-goog-api-key': apiKey,
-      'Api-Revision': CONFIG.GEMINI_API_REVISION
-    },
-    payload: JSON.stringify(requestBody),
-    muteHttpExceptions: true
-  };
-
-  try {
-    const response = UrlFetchApp.fetch(CONFIG.GEMINI_API_URL, options);
-    const statusCode = response.getResponseCode();
-    const rawText = response.getContentText();
-
-    if (statusCode < 200 || statusCode >= 300) {
-      Logger.log('Błąd Gemini API (HTTP %s): %s', statusCode, rawText.slice(0, 500));
-      return {};
-    }
-
-    const parsedApi = JSON.parse(rawText);
-    const modelText = extractTextFromInteractionResponse_(parsedApi);
-
-    if (!modelText) {
-      Logger.log('Pusta odpowiedź tekstowa z Gemini API: %s', rawText.slice(0, 500));
-      return {};
-    }
-
-    const jsonResult = JSON.parse(stripMarkdownCodeFences_(modelText));
-    const map = {};
-    (jsonResult.results || []).forEach(function (entry) {
-      if (entry && entry.thread_id) {
-        map[entry.thread_id] = entry;
+  for (let m = 0; m < models.length; m++) {
+    const modelName = models[m];
+    const requestBody = {
+      model: modelName,
+      system_instruction: systemInstruction,
+      input: userPrompt,
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: responseSchema
       }
-    });
+    };
 
-    return map;
-  } catch (err) {
-    Logger.log('Wyjątek podczas komunikacji z Gemini API: %s', err.message);
-    return {};
+    const options = {
+      method: 'post',
+      contentType: 'application/json',
+      headers: {
+        'x-goog-api-key': apiKey,
+        'Api-Revision': CONFIG.GEMINI_API_REVISION
+      },
+      payload: JSON.stringify(requestBody),
+      muteHttpExceptions: true
+    };
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const response = UrlFetchApp.fetch(CONFIG.GEMINI_API_URL, options);
+        const statusCode = response.getResponseCode();
+        const rawText = response.getContentText();
+
+        if (statusCode >= 200 && statusCode < 300) {
+          const parsedApi = JSON.parse(rawText);
+          const modelText = extractTextFromInteractionResponse_(parsedApi);
+
+          if (!modelText) {
+            Logger.log('Pusta odpowiedź tekstowa z modelu %s: %s', modelName, rawText.slice(0, 400));
+            break;
+          }
+
+          const jsonResult = JSON.parse(stripMarkdownCodeFences_(modelText));
+          const map = {};
+          (jsonResult.results || []).forEach(function (entry) {
+            if (entry && entry.thread_id) {
+              map[entry.thread_id] = entry;
+            }
+          });
+
+          Logger.log('Klasyfikacja OK przez model %s (próba %s/%s).', modelName, attempt, maxAttempts);
+          return { decisions: map, modelUsed: modelName };
+        }
+
+        Logger.log(
+          'Błąd Gemini API [%s, próba %s/%s] (HTTP %s): %s',
+          modelName,
+          attempt,
+          maxAttempts,
+          statusCode,
+          rawText.slice(0, 400)
+        );
+
+        const isRetryable = retryableCodes.indexOf(statusCode) !== -1;
+        if (!isRetryable) {
+          // Np. 400/401/403 — nie powtarzaj na tym modelu, spróbuj kolejnego tylko przy 404
+          if (statusCode === 404) {
+            break;
+          }
+          return { decisions: {}, modelUsed: modelName };
+        }
+
+        if (attempt < maxAttempts) {
+          const delay = baseDelayMs * attempt;
+          Logger.log('Czekam %s ms przed ponowną próbą na modelu %s...', delay, modelName);
+          Utilities.sleep(delay);
+        } else if (m < models.length - 1) {
+          Logger.log('Przełączam na model zapasowy: %s', models[m + 1]);
+        }
+      } catch (err) {
+        Logger.log('Wyjątek przy modelu %s (próba %s/%s): %s', modelName, attempt, maxAttempts, err.message);
+        if (attempt < maxAttempts) {
+          Utilities.sleep(baseDelayMs * attempt);
+        }
+      }
+    }
   }
+
+  return { decisions: {}, modelUsed: models[models.length - 1] };
 }
 
 /**
@@ -792,7 +852,7 @@ function buildSummaryHtml_(params, timeStr) {
     importantSection +
     '<div style="margin-top:24px;padding-top:12px;border-top:1px solid #e8eaed;font-size:11px;color:#70757a;">' +
     'Wygenerowano automatycznie przez <strong>Gmail AI Triage</strong> (Google Apps Script + ' +
-    escapeHtml_(CONFIG.GEMINI_MODEL) +
+    escapeHtml_(params.modelUsed || (CONFIG.GEMINI_MODELS && CONFIG.GEMINI_MODELS[0]) || 'gemini-3.8-flash') +
     '). Wszystkie zarchiwizowane wiadomości znajdziesz również pod etykietą <code>' +
     escapeHtml_(CONFIG.LABELS.ARCHIVED) +
     '</code>.' +
