@@ -20,6 +20,7 @@ Automation/
 │       ├── deploy-n8n-on-windows-docker-desktop.ps1 # Main PowerShell deployment & update script
 │       └── README.md                          # Technical documentation for deploy-n8n-on-windows-docker-desktop
 ├── Google Apps Script/                        # Google Workspace & Cloud workflow automations
+│   ├── Gmail AI Triage/                       # AI-powered Gmail inbox triage, auto-archiving & scheduled summaries (Gemini API)
 │   ├── Market Raport/                         # Automated financial & crypto market reporting
 │   ├── Migawka wydarzeń/                      # AI-powered regional & global event digest
 │   ├── Rejestr badań okresowych/              # Medical checkup tracking & Calendar reminders
@@ -60,6 +61,7 @@ Automation/
 
 ### 2. Google Apps Script Automations (`/Google Apps Script`)
 
+* [**Gmail AI Triage**](Google%20Apps%20Script/Gmail%20AI%20Triage/README.md) — Scheduled 3x daily (6:00, 13:00, 18:00) Gmail AI classifier using Gemini API (`gemini-3.8-flash`) that keeps important emails in Inbox, auto-archives notifications (Allegro, deliveries, promos, newsletters, ToS updates), and emails an HTML summary with direct links.
 * [**Market Raport**](Google%20Apps%20Script/Market%20Raport/README.md) — Tracks real-time prices across cryptocurrencies, equities, forex, commodities, and treasury yields using public APIs, archives rows in Google Sheets, and emails formatted HTML reports.
 * [**Migawka wydarzeń**](Google%20Apps%20Script/Migawka%20wydarze%C5%84/README.md) — Automated event and news aggregation system integrating Google Sheets, Google Sites, and Gmail newsletters.
 * [**Rejestr badań okresowych**](Google%20Apps%20Script/Rejestr%20bada%C5%84%20okresowych/README.md) — Monitors periodic medical examination dates in Google Sheets and synchronizes reminders with Google Calendar.
