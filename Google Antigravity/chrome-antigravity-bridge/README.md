@@ -49,6 +49,8 @@ Skrypt automatycznie:
 2. Wygeneruje (lub odczyta istniejący) 48-znakowy **Auth Token** w `%USERPROFILE%\.chrome-antigravity-bridge\config.json` i **skopiuj go do schowka Windows**.
 3. Doda wpis `chrome-antigravity-bridge` do konfiguracji Antigravity (`%USERPROFILE%\.gemini\config\mcp_config.json`) z poprawną ścieżką z miejsca, w którym pobrałeś projekt.
 
+![Automatyczna konfiguracja serwera MCP skryptem Manage-McpServer.ps1 -Action Setup](assets/setup_mpc_server.jpg)
+
 Następnie przejdź od razu do **Kroku 3** (załadowanie wtyczki w Chrome i wklejenie tokena `Ctrl+V`).
 
 ---
@@ -70,6 +72,8 @@ Token jest przechowywany lokalnie **poza repozytorium** w `%USERPROFILE%\.chrome
 ```powershell
 .\scripts\Get-BridgeToken.ps1
 ```
+
+![Odczyt i kopiowanie lokalnego tokena autoryzacyjnego skryptem Get-BridgeToken.ps1](assets/getting_lokal_token.jpg)
 
 Dodatkowe opcje skryptu `Get-BridgeToken.ps1`:
 - `.\scripts\Get-BridgeToken.ps1 -Regenerate` — generuje nowy losowy token (po zmianie zrestartuj serwer MCP i wklej nowy token w Chrome).
