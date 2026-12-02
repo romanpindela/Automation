@@ -31,10 +31,29 @@ extension/ (Chrome MV3 Service Worker + Popup UI)
 - **Google Chrome** (wersja z obsługą Manifest V3)
 - **Node.js 20+** (testowane na Node.js v24)
 - **Google Antigravity** z obsługą serwerów MCP
+- **Windows PowerShell 5.1+** lub **PowerShell 7+** (dla skryptów pomocniczych w `scripts/`)
 
 ---
 
-## Instrukcja instalacji i uruchomienia
+## Szybki start (automatyczny skrypt PowerShell)
+
+Jeśli dopiero pobrałeś repozytorium, uruchom jeden skrypt w folderze `chrome-antigravity-bridge`:
+
+```powershell
+cd "C:\Dane\rpindela\GitHub\Automation\Google Antigravity\chrome-antigravity-bridge"
+.\scripts\Manage-McpServer.ps1 -Action Setup
+```
+
+Skrypt automatycznie:
+1. Zainstaluje zależności serwera MCP (`npm install`) i uruchomi testy (`npm test`).
+2. Wygeneruje (lub odczyta istniejący) 48-znakowy **Auth Token** w `%USERPROFILE%\.chrome-antigravity-bridge\config.json` i **skopiuj go do schowka Windows**.
+3. Doda wpis `chrome-antigravity-bridge` do konfiguracji Antigravity (`%USERPROFILE%\.gemini\config\mcp_config.json`) z poprawną ścieżką z miejsca, w którym pobrałeś projekt.
+
+Następnie przejdź od razu do **Kroku 3** (załadowanie wtyczki w Chrome i wklejenie tokena `Ctrl+V`).
+
+---
+
+## Instrukcja instalacji i uruchomienia (krok po kroku)
 
 ### Krok 1: Instalacja zależności serwera MCP
 
@@ -44,16 +63,20 @@ npm install
 npm test
 ```
 
-### Krok 2: Wygenerowanie i odczyt tokena autoryzacyjnego
+### Krok 2: Wygenerowanie lub podgląd tokena autoryzacyjnego
 
-Token jest generowany automatycznie przy pierwszym uruchomieniu i zapisywany bezpiecznie poza repozytorium w `%USERPROFILE%\.chrome-antigravity-bridge\config.json`:
+Token jest przechowywany lokalnie **poza repozytorium** w `%USERPROFILE%\.chrome-antigravity-bridge\config.json`. Aby go wygenerować (przy pierwszym uruchomieniu) lub wyświetlić istniejący i automatycznie skopiować do schowka:
 
 ```powershell
-cd "C:\Dane\rpindela\GitHub\Automation\Google Antigravity\chrome-antigravity-bridge\mcp-server"
-npm run show-token
+.\scripts\Get-BridgeToken.ps1
 ```
 
-Skopiuj wyświetlony **Auth Token** — będzie potrzebny w kolejnym kroku.
+Dodatkowe opcje skryptu `Get-BridgeToken.ps1`:
+- `.\scripts\Get-BridgeToken.ps1 -Regenerate` — generuje nowy losowy token (po zmianie zrestartuj serwer MCP i wklej nowy token w Chrome).
+- `.\scripts\Get-BridgeToken.ps1 -Port 9230` — zmienia port lokalnego serwera WebSocket (domyślnie `9229`).
+- `.\scripts\Get-BridgeToken.ps1 -NoCopy` — wyświetla token bez kopiowania do schowka.
+
+*(Alternatywnie bez PowerShella: `cd mcp-server && npm run show-token`.)*
 
 ### Krok 3: Instalacja i konfiguracja rozszerzenia w Google Chrome
 
@@ -64,7 +87,7 @@ Skopiuj wyświetlony **Auth Token** — będzie potrzebny w kolejnym kroku.
    ```
    C:\Dane\rpindela\GitHub\Automation\Google Antigravity\chrome-antigravity-bridge\extension
    ```
-3. Przypnij ikonę **AG (Antigravity Chrome Bridge)** do paska narzędzi Chrome, kliknij ją, wklej **Token autoryzacyjny** z Kroku 2 *(oznaczenie **3**)* i kliknij **Zapisz i połącz**.
+3. Przypnij ikonę **AG (Antigravity Chrome Bridge)** do paska narzędzi Chrome, kliknij ją, wklej **Token autoryzacyjny** z Kroku 2 (`Ctrl+V`, *oznaczenie **3***) i kliknij **Zapisz i połącz**.
 
 Po poprawnym połączeniu kropka statusu zmieni kolor na zielony (**Połączono z Antigravity MCP**), a na ikonie wtyczki pojawi się znacznik **ON**:
 
@@ -72,7 +95,7 @@ Po poprawnym połączeniu kropka statusu zmieni kolor na zielony (**Połączono 
 
 ### Krok 4: Rejestracja serwera MCP w Antigravity
 
-Dodaj poniższy wpis do pliku konfiguracyjnego MCP (`C:\Users\<TWOJ_UZYTKOWNIK>\.gemini\config\mcp_config.json`):
+Jeśli nie używałeś `-Action Setup`, dodaj ręcznie wpis do `%USERPROFILE%\.gemini\config\mcp_config.json`:
 
 ```json
 {
@@ -88,6 +111,23 @@ Dodaj poniższy wpis do pliku konfiguracyjnego MCP (`C:\Users\<TWOJ_UZYTKOWNIK>\
 ```
 
 Po zapisaniu konfiguracji odśwież listę serwerów w **Additional Options (...) → MCP Servers** lub otwórz nową rozmowę w Antigravity.
+
+---
+
+## Zarządzanie i restartowanie serwera MCP
+
+W normalnej pracy **nie trzeba uruchamiać serwera ręcznie** — Antigravity samo uruchamia proces `node src/index.js` po `stdio` zgodnie z `mcp_config.json`.
+
+Jeśli jednak zmienisz token (`-Regenerate`), przeniesiesz folder projektu, zaktualizujesz kod serwera albo połączenie się zawiesi, użyj skryptu `scripts\Manage-McpServer.ps1`:
+
+| Polecenie | Działanie |
+| --- | --- |
+| `.\scripts\Manage-McpServer.ps1 -Action Status` | Sprawdza plik tokena, wpis w `mcp_config.json`, działające procesy `node.exe` oraz czy port `127.0.0.1:9229` nasłuchuje. |
+| `.\scripts\Manage-McpServer.ps1 -Action Setup` | Pełna automatyczna konfiguracja (npm install + testy + token + rejestracja w `mcp_config.json`). |
+| `.\scripts\Manage-McpServer.ps1 -Action Restart` | Zatrzymuje stare/zawieszone procesy MCP, aby Antigravity po kliknięciu **MCP Servers → Refresh** (lub otwarciu nowej rozmowy) uruchomiło świeżą instancję. |
+| `.\scripts\Manage-McpServer.ps1 -Action Restart -Standalone` | Zatrzymuje stare procesy i uruchamia serwer ręcznie w nowym oknie (tryb diagnostyczny). |
+| `.\scripts\Manage-McpServer.ps1 -Action Stop` | Zatrzymuje wszystkie uruchomione instancje serwera MCP. |
+| `.\scripts\Manage-McpServer.ps1 -Action Start` | Uruchamia serwer MCP ręcznie w osobnym oknie do testów. |
 
 ---
 
@@ -118,5 +158,6 @@ Po zapisaniu konfiguracji odśwież listę serwerów w **Additional Options (...
 
 - Mostek WebSocket nasłuchuje **wyłącznie lokalnie** na `127.0.0.1` (brak dostępu z sieci).
 - Połączenie wymaga 48-znakowego losowego tokena porównywanego w czasie stałym (`crypto.timingSafeEqual`).
+- Token jest zapisywany wyłącznie w katalogu profilu użytkownika (`%USERPROFILE%\.chrome-antigravity-bridge\config.json`), nigdy w repozytorium Git.
 - W popupie wtyczki dostępny jest główny wyłącznik **ON/OFF**, osobny przełącznik dla **skryptów na stronach** oraz dziennik **ostatnich 25 wykonanych poleceń**.
 - Masowe usuwanie zakładek (`bookmarks_delete`) i historii (`history_delete`) działa domyślnie w trybie podglądu (`dry_run: true`), chroniąc przed przypadkowym skasowaniem danych.
