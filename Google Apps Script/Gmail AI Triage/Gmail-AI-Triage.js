@@ -32,7 +32,7 @@
  *     jako przetworzone i zostaną ocenione przy kolejnym uruchomieniu.
  *
  * Autor:    Roman Pindela (roman.pindela@gmail.com)
- * Wersja:   2.1.0
+ * Wersja:   2.2.0
  * Licencja: MIT
  */
 
@@ -95,6 +95,19 @@ const CONFIG = {
     // Przykład: '@epuap.gov.pl'
   ],
 
+  // Stała czarna lista triage — adresy email lub domeny (np. '@stomatologiapark.pl'),
+  // które będą całkowicie pomijane w triage i niewidoczne w raporcie.
+  // Uwaga: wpisy dodane przyciskiem "🚫" w raporcie zapisują się dynamicznie w Script Properties.
+  BLACKLIST_SENDERS: [
+    // Przykład: '@stomatologiapark.pl',
+    // Przykład: 'powiadomienia@przyklad.pl'
+  ],
+
+  // Opcjonalny URL wdrożonej Aplikacji internetowej (Web App) tego skryptu.
+  // Można go wpisać tutaj LUB w Script Properties jako `WEB_APP_URL`.
+  // Po ustawieniu w raporcie pojawią się przyciski 1-klik: "🚫" oraz "Zarządzaj czarną listą".
+  WEB_APP_URL: '',
+
   // Dodatkowe słowa-wskazówki dla sekcji ISTOTNE WIADOMOŚCI
   IMPORTANT_HINTS: [
     'przedszkole',
@@ -120,7 +133,10 @@ const CONFIG = {
 
 const PROP_KEYS = {
   GEMINI_API_KEY: 'GEMINI_API_KEY',
-  PROCESSED_MAP: 'GMAIL_AI_TRIAGE_PROCESSED_V2'
+  PROCESSED_MAP: 'GMAIL_AI_TRIAGE_PROCESSED_V2',
+  BLACKLIST: 'GMAIL_AI_TRIAGE_BLACKLIST_V1',
+  WEB_APP_URL: 'WEB_APP_URL',
+  WEB_APP_TOKEN: 'GMAIL_AI_TRIAGE_WEB_TOKEN'
 };
 
 // ============================================================================
@@ -390,6 +406,8 @@ function fetchTodaysUnprocessedThreads_(processedMap, nowDate) {
   const query = 'newer_than:2d -in:trash -in:spam -in:drafts';
   const threads = GmailApp.search(query, 0, CONFIG.MAX_THREADS_PER_RUN);
   const myEmail = Session.getActiveUser().getEmail().toLowerCase();
+  const blacklist = getCombinedBlacklist_();
+  let skippedBlacklisted = 0;
   const results = [];
 
   threads.forEach(function (thread) {
@@ -433,6 +451,12 @@ function fetchTodaysUnprocessedThreads_(processedMap, nowDate) {
       return;
     }
 
+    // Pomijamy nadawców i domeny z czarnej listy triage (np. @stomatologiapark.pl)
+    if (isBlacklistedSender_(fromRaw, senderInfo.email, blacklist)) {
+      skippedBlacklisted++;
+      return;
+    }
+
     const date = lastMsg.getDate();
     const rawBody = lastMsg.getPlainBody() || '';
     const cleanBody = rawBody
@@ -450,6 +474,10 @@ function fetchTodaysUnprocessedThreads_(processedMap, nowDate) {
         encodeURIComponent(replySubject)
       : 'https://mail.google.com/mail/u/0/?view=cm&fs=1';
 
+    const senderDomain = senderInfo.email.indexOf('@') !== -1
+      ? '@' + senderInfo.email.split('@')[1].toLowerCase()
+      : '';
+
     results.push({
       thread: thread,
       threadId: threadId,
@@ -459,6 +487,7 @@ function fetchTodaysUnprocessedThreads_(processedMap, nowDate) {
       from: fromRaw,
       senderName: senderInfo.name,
       senderEmail: senderInfo.email,
+      senderDomain: senderDomain,
       to: to,
       cc: cc,
       isDirectToMe: isDirectToMe,
@@ -470,6 +499,10 @@ function fetchTodaysUnprocessedThreads_(processedMap, nowDate) {
       composeUrl: composeUrl
     });
   });
+
+  if (skippedBlacklisted > 0) {
+    Logger.log('Pominięto wątków z czarnej listy triage: %s', skippedBlacklisted);
+  }
 
   return results;
 }
@@ -789,6 +822,12 @@ function sendSummaryEmail_(params) {
  * Buduje profesjonalny, maksymalnie skondensowany raport HTML z 3 tabelami.
  */
 function buildSummaryHtml_(params, timeStr, total) {
+  const webAppUrl = getWebAppUrl_();
+  const webAppToken = webAppUrl ? getOrCreateWebAppToken_() : '';
+  const manageBlacklistUrl = webAppUrl
+    ? buildWebAppLink_(webAppUrl, { action: 'manage', token: webAppToken })
+    : '';
+
   const dryRunBanner = params.dryRun
     ? '<div style="background:#fff8e1;border-left:4px solid #f9ab00;color:#664d03;padding:8px 12px;margin-bottom:14px;font-size:12px;border-radius:4px;">' +
       '<strong>TRYB TESTOWY (Dry Run):</strong> Żadna wiadomość nie została zarchiwizowana. Podgląd podziału na 3 sekcje.' +
@@ -806,7 +845,9 @@ function buildSummaryHtml_(params, timeStr, total) {
     badgeBg: '#c5221f',
     badgeText: '#ffffff',
     rowAltBg: '#fffafa',
-    prominent: true
+    prominent: true,
+    webAppUrl: webAppUrl,
+    webAppToken: webAppToken
   });
 
   const sectionWorth = renderSectionTable_({
@@ -820,7 +861,9 @@ function buildSummaryHtml_(params, timeStr, total) {
     badgeBg: '#e8f0fe',
     badgeText: '#174ea6',
     rowAltBg: '#f8faff',
-    prominent: false
+    prominent: false,
+    webAppUrl: webAppUrl,
+    webAppToken: webAppToken
   });
 
   const sectionOther = renderSectionTable_({
@@ -834,11 +877,25 @@ function buildSummaryHtml_(params, timeStr, total) {
     badgeBg: '#e8eaed',
     badgeText: '#3c4043',
     rowAltBg: '#fafafa',
-    prominent: false
+    prominent: false,
+    webAppUrl: webAppUrl,
+    webAppToken: webAppToken
   });
 
+  const blacklistFooterHtml = manageBlacklistUrl
+    ? '<div style="margin-top:10px;">' +
+      '<a href="' +
+      escapeHtml_(manageBlacklistUrl) +
+      '" target="_blank" rel="noopener noreferrer" ' +
+      'style="display:inline-block;background:#f1f3f4;color:#202124;border:1px solid #dadce0;font-size:11px;font-weight:600;padding:5px 10px;border-radius:4px;text-decoration:none;">' +
+      '⚙️ Zarządzaj czarną listą triage (podgląd / dodaj / usuń)</a>' +
+      '</div>'
+    : '<div style="margin-top:6px;font-size:11px;color:#80868b;">' +
+      'Wskazówka: Aby włączyć przyciski 1-klik <strong>🚫</strong> oraz panel zarządzania czarną listą, wdróż skrypt jako Web App i zapisz adres w Script Properties jako <code>WEB_APP_URL</code> (instrukcja w README).' +
+      '</div>';
+
   return (
-    '<!DOCTYPE html><html><body style="font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Arial,sans-serif;color:#202124;max-width:860px;margin:0 auto;padding:12px;background:#ffffff;">' +
+    '<!DOCTYPE html><html><body style="font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Arial,sans-serif;color:#202124;max-width:880px;margin:0 auto;padding:12px;background:#ffffff;">' +
     // Pasek nagłówkowy
     '<table width="100%" cellpadding="0" cellspacing="0" style="background:#1f2937;color:#ffffff;border-radius:8px;margin-bottom:14px;">' +
     '<tr>' +
@@ -871,11 +928,12 @@ function buildSummaryHtml_(params, timeStr, total) {
     sectionOther +
     // Stopka
     '<div style="margin-top:16px;padding-top:10px;border-top:1px solid #e8eaed;font-size:11px;color:#70757a;">' +
-    'Gmail AI Triage v2.1 • Model: <code>' +
+    'Gmail AI Triage v2.2 • Model: <code>' +
     escapeHtml_(params.modelUsed || CONFIG.GEMINI_MODELS[0]) +
     '</code> • Harmonogram: 09:00, 15:00 • Etykiety: <code>' +
     escapeHtml_(CONFIG.LABELS.PARENT) +
     '</code>' +
+    blacklistFooterHtml +
     '</div>' +
     '</body></html>'
   );
@@ -970,7 +1028,7 @@ function renderSectionTable_(cfg) {
       '<td valign="top" style="padding:7px 10px;color:#3c4043;">' +
       escapeHtml_(entry.summary) +
       '</td>' +
-      // Kolumna 3: Małe przyciski (Otwórz w nowej karcie + Odpowiedz w nowym oknie)
+      // Kolumna 3: Małe przyciski (Otwórz w nowej karcie + Odpowiedz + Czarna lista 🚫)
       '<td valign="top" align="right" style="padding:7px 10px;white-space:nowrap;">' +
       '<a href="' +
       escapeHtml_(it.gmailUrl) +
@@ -983,6 +1041,19 @@ function renderSectionTable_(cfg) {
       escapeHtml_(it.composeUrl) +
       '" target="_blank" rel="noopener noreferrer" title="Napisz odpowiedź w nowym oknie" ' +
       'style="display:inline-block;background:#f1f3f4;color:#3c4043;border:1px solid #dadce0;font-size:11px;font-weight:600;padding:3px 6px;border-radius:4px;text-decoration:none;">✉</a>' +
+      (cfg.webAppUrl && it.senderEmail
+        ? ' <a href="' +
+          escapeHtml_(
+            buildWebAppLink_(cfg.webAppUrl, {
+              action: 'add_prompt',
+              email: it.senderEmail,
+              domain: it.senderDomain || '',
+              token: cfg.webAppToken
+            })
+          ) +
+          '" target="_blank" rel="noopener noreferrer" title="Dodaj nadawcę lub domenę do czarnej listy triage" ' +
+          'style="display:inline-block;background:#fce8e6;color:#c5221f;border:1px solid #f6aea9;font-size:11px;font-weight:600;padding:3px 6px;border-radius:4px;text-decoration:none;">🚫</a>'
+        : '') +
       '</td>' +
       '</tr>';
   });
@@ -1106,4 +1177,326 @@ function escapeHtml_(str) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+// ============================================================================
+// CZARNA LISTA TRIAGE (DOMENY / ADRESY) + PANEL WEB APP (doGet)
+// ============================================================================
+
+/**
+ * Funkcje pomocnicze do ręcznego zarządzania czarną listą z edytora Apps Script.
+ */
+function listBlacklist() {
+  const dynamicList = loadDynamicBlacklist_();
+  const staticList = getStaticBlacklist_();
+  Logger.log('Dynamiczna czarna lista (Script Properties): %s', JSON.stringify(dynamicList));
+  Logger.log('Stała czarna lista (CONFIG.BLACKLIST_SENDERS): %s', JSON.stringify(staticList));
+}
+
+function addToBlacklist(entry) {
+  const added = addBlacklistEntry_(entry);
+  Logger.log(added ? 'Dodano do czarnej listy: %s' : 'Wpis już istniał lub był pusty: %s', entry);
+}
+
+function removeFromBlacklist(entry) {
+  const removed = removeBlacklistEntry_(entry);
+  Logger.log(removed ? 'Usunięto z czarnej listy: %s' : 'Nie znaleziono wpisu: %s', entry);
+}
+
+/**
+ * Punkt wejścia Aplikacji internetowej (Web App) do obsługi przycisków z maila:
+ *   - 🚫 Dodaj nadawcę lub domenę do czarnej listy
+ *   - ⚙️ Zarządzaj czarną listą (podgląd / dodawanie / usuwanie)
+ *
+ * Wdrożenie: Wdróż -> Nowe wdrożenie -> Aplikacja internetowa
+ *   Wykonaj jako: Ja | Kto ma dostęp: Tylko ja
+ * Skopiuj URL i zapisz w Script Properties jako `WEB_APP_URL`.
+ */
+function doGet(e) {
+  const params = (e && e.parameter) ? e.parameter : {};
+  const expectedToken = getOrCreateWebAppToken_();
+
+  if (params.token !== expectedToken) {
+    return HtmlService.createHtmlOutput(
+      buildWebAppPage_(
+        'Brak dostępu',
+        '<div class="alert alert-err">Nieprawidłowy lub brakujący token dostępu. Otwórz panel za pomocą przycisku w raporcie <strong>Gmail AI Triage</strong>.</div>'
+      )
+    ).setTitle('Gmail AI Triage — Brak dostępu');
+  }
+
+  const action = (params.action || 'manage').toLowerCase();
+  const webAppUrl = getWebAppUrl_() || ScriptApp.getService().getUrl();
+  let noticeHtml = '';
+
+  if (action === 'add_prompt') {
+    const email = normalizeBlacklistEntry_(params.email || '');
+    const domain = normalizeBlacklistEntry_(params.domain || '');
+    const addEmailUrl = buildWebAppLink_(webAppUrl, { action: 'add', value: email, token: expectedToken });
+    const addDomainUrl = buildWebAppLink_(webAppUrl, { action: 'add', value: domain, token: expectedToken });
+    const manageUrl = buildWebAppLink_(webAppUrl, { action: 'manage', token: expectedToken });
+
+    const body =
+      '<div class="card">' +
+      '<h2>🚫 Dodaj do czarnej listy triage</h2>' +
+      '<p class="muted">Wybierz, czy chcesz ukryć w przyszłych raportach wyłącznie ten konkretny adres, czy całą domenę:</p>' +
+      '<div class="btn-group">' +
+      (email
+        ? '<a class="btn btn-danger" href="' +
+          escapeHtml_(addEmailUrl) +
+          '">Zablokuj adres: ' +
+          escapeHtml_(email) +
+          '</a>'
+        : '') +
+      (domain
+        ? '<a class="btn btn-warn" href="' +
+          escapeHtml_(addDomainUrl) +
+          '">Zablokuj całą domenę: ' +
+          escapeHtml_(domain) +
+          '</a>'
+        : '') +
+      '</div>' +
+      '<div style="margin-top:16px;"><a class="link" href="' +
+      escapeHtml_(manageUrl) +
+      '">← Przejdź do pełnej listy i zarządzania</a></div>' +
+      '</div>';
+
+    return HtmlService.createHtmlOutput(buildWebAppPage_('Dodaj do czarnej listy', body))
+      .setTitle('Gmail AI Triage — Dodaj do czarnej listy');
+  }
+
+  if (action === 'add' && params.value) {
+    const normalized = normalizeBlacklistEntry_(params.value);
+    if (normalized) {
+      const added = addBlacklistEntry_(normalized);
+      noticeHtml = added
+        ? '<div class="alert alert-ok">Dodano <strong>' +
+          escapeHtml_(normalized) +
+          '</strong> do czarnej listy triage. Od teraz maile pasujące do tego wpisu nie będą widoczne w raportach.</div>'
+        : '<div class="alert alert-info">Wpis <strong>' +
+          escapeHtml_(normalized) +
+          '</strong> już znajdował się na czarnej liście.</div>';
+    }
+  } else if (action === 'remove' && params.value) {
+    const normalized = normalizeBlacklistEntry_(params.value);
+    if (normalized) {
+      const removed = removeBlacklistEntry_(normalized);
+      noticeHtml = removed
+        ? '<div class="alert alert-ok">Usunięto <strong>' +
+          escapeHtml_(normalized) +
+          '</strong> z czarnej listy triage.</div>'
+        : '<div class="alert alert-info">Nie znaleziono wpisu <strong>' +
+          escapeHtml_(normalized) +
+          '</strong> na dynamicznej czarnej liście.</div>';
+    }
+  }
+
+  return HtmlService.createHtmlOutput(
+    buildWebAppPage_('Czarna lista triage', renderBlacklistManagerBody_(webAppUrl, expectedToken, noticeHtml))
+  ).setTitle('Gmail AI Triage — Czarna lista');
+}
+
+function renderBlacklistManagerBody_(webAppUrl, token, noticeHtml) {
+  const dynamicList = loadDynamicBlacklist_();
+  const staticList = getStaticBlacklist_();
+
+  let dynamicRows = '';
+  if (dynamicList.length === 0) {
+    dynamicRows = '<tr><td colspan="2" class="muted">Brak dynamicznych wpisów. Dodaj adres lub domenę powyżej albo kliknij 🚫 w raporcie.</td></tr>';
+  } else {
+    dynamicList.forEach(function (entry) {
+      const removeUrl = buildWebAppLink_(webAppUrl, { action: 'remove', value: entry, token: token });
+      dynamicRows +=
+        '<tr>' +
+        '<td><code>' + escapeHtml_(entry) + '</code></td>' +
+        '<td style="text-align:right;"><a class="btn btn-sm btn-outline-danger" href="' +
+        escapeHtml_(removeUrl) +
+        '">Usuń</a></td>' +
+        '</tr>';
+    });
+  }
+
+  let staticSection = '';
+  if (staticList.length > 0) {
+    let staticRows = '';
+    staticList.forEach(function (entry) {
+      staticRows +=
+        '<tr><td><code>' +
+        escapeHtml_(entry) +
+        '</code></td><td style="text-align:right;" class="muted">stały (CONFIG.BLACKLIST_SENDERS)</td></tr>';
+    });
+    staticSection =
+      '<div class="card">' +
+      '<h3>Stałe wpisy w kodzie (<code>CONFIG.BLACKLIST_SENDERS</code>)</h3>' +
+      '<table><tbody>' + staticRows + '</tbody></table>' +
+      '</div>';
+  }
+
+  return (
+    noticeHtml +
+    '<div class="card">' +
+    '<h2>⚙️ Czarna lista Gmail AI Triage</h2>' +
+    '<p class="muted">Maile od poniższych adresów lub domen (np. <code>@stomatologiapark.pl</code>) są całkowicie pomijane podczas triage i nie pojawiają się w raportach.</p>' +
+    '<form method="get" action="' + escapeHtml_(webAppUrl) + '" class="add-form">' +
+    '<input type="hidden" name="action" value="add">' +
+    '<input type="hidden" name="token" value="' + escapeHtml_(token) + '">' +
+    '<input type="text" name="value" placeholder="np. @stomatologiapark.pl lub nazwa@domena.pl" required>' +
+    '<button type="submit" class="btn btn-primary">+ Dodaj</button>' +
+    '</form>' +
+    '<h3>Aktywne wpisy (' + dynamicList.length + ')</h3>' +
+    '<table><tbody>' + dynamicRows + '</tbody></table>' +
+    '</div>' +
+    staticSection
+  );
+}
+
+function buildWebAppPage_(title, bodyHtml) {
+  return (
+    '<!DOCTYPE html><html lang="pl"><head><meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<title>' + escapeHtml_(title) + '</title>' +
+    '<style>' +
+    'body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Arial,sans-serif;background:#f8f9fa;color:#202124;margin:0;padding:24px;}' +
+    '.wrap{max-width:640px;margin:0 auto;}' +
+    '.card{background:#fff;border:1px solid #dadce0;border-radius:10px;padding:20px;margin-bottom:16px;box-shadow:0 1px 3px rgba(0,0,0,0.05);}' +
+    'h2{margin:0 0 8px 0;font-size:19px;} h3{margin:18px 0 8px 0;font-size:14px;color:#3c4043;}' +
+    '.muted{color:#5f6368;font-size:13px;}' +
+    '.alert{padding:10px 14px;border-radius:8px;margin-bottom:14px;font-size:13px;}' +
+    '.alert-ok{background:#e6f4ea;border:1px solid #ceead6;color:#137333;}' +
+    '.alert-info{background:#e8f0fe;border:1px solid #aecbfa;color:#174ea6;}' +
+    '.alert-err{background:#fce8e6;border:1px solid #f6aea9;color:#c5221f;}' +
+    '.add-form{display:flex;gap:8px;margin:14px 0;}' +
+    '.add-form input[type=text]{flex:1;padding:8px 10px;border:1px solid #dadce0;border-radius:6px;font-size:13px;}' +
+    '.btn-group{display:flex;flex-direction:column;gap:10px;margin-top:14px;}' +
+    '.btn{display:inline-block;padding:9px 14px;border-radius:6px;font-size:13px;font-weight:600;text-decoration:none;border:none;cursor:pointer;text-align:center;}' +
+    '.btn-sm{padding:4px 10px;font-size:12px;}' +
+    '.btn-primary{background:#1a73e8;color:#fff;}' +
+    '.btn-danger{background:#c5221f;color:#fff;}' +
+    '.btn-warn{background:#e37400;color:#fff;}' +
+    '.btn-outline-danger{background:#fff;color:#c5221f;border:1px solid #f6aea9;}' +
+    '.link{color:#1a73e8;text-decoration:none;font-size:13px;}' +
+    'table{width:100%;border-collapse:collapse;font-size:13px;}' +
+    'td{padding:8px 4px;border-bottom:1px solid #eceff1;}' +
+    'code{background:#f1f3f4;padding:2px 6px;border-radius:4px;font-size:12px;}' +
+    '</style></head><body><div class="wrap">' +
+    bodyHtml +
+    '</div></body></html>'
+  );
+}
+
+function normalizeBlacklistEntry_(value) {
+  return String(value || '').trim().toLowerCase();
+}
+
+function getStaticBlacklist_() {
+  return (CONFIG.BLACKLIST_SENDERS || [])
+    .map(normalizeBlacklistEntry_)
+    .filter(Boolean);
+}
+
+function loadDynamicBlacklist_() {
+  try {
+    const raw = PropertiesService.getScriptProperties().getProperty(PROP_KEYS.BLACKLIST);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr.map(normalizeBlacklistEntry_).filter(Boolean) : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveDynamicBlacklist_(list) {
+  const unique = [];
+  list.forEach(function (item) {
+    const norm = normalizeBlacklistEntry_(item);
+    if (norm && unique.indexOf(norm) === -1) {
+      unique.push(norm);
+    }
+  });
+  unique.sort();
+  PropertiesService.getScriptProperties().setProperty(PROP_KEYS.BLACKLIST, JSON.stringify(unique));
+}
+
+function addBlacklistEntry_(entry) {
+  const norm = normalizeBlacklistEntry_(entry);
+  if (!norm) return false;
+  const list = loadDynamicBlacklist_();
+  if (list.indexOf(norm) !== -1) return false;
+  list.push(norm);
+  saveDynamicBlacklist_(list);
+  return true;
+}
+
+function removeBlacklistEntry_(entry) {
+  const norm = normalizeBlacklistEntry_(entry);
+  if (!norm) return false;
+  const list = loadDynamicBlacklist_();
+  const idx = list.indexOf(norm);
+  if (idx === -1) return false;
+  list.splice(idx, 1);
+  saveDynamicBlacklist_(list);
+  return true;
+}
+
+function getCombinedBlacklist_() {
+  const merged = getStaticBlacklist_().concat(loadDynamicBlacklist_());
+  const unique = [];
+  merged.forEach(function (item) {
+    if (item && unique.indexOf(item) === -1) {
+      unique.push(item);
+    }
+  });
+  return unique;
+}
+
+/**
+ * Sprawdza, czy nadawca lub jego domena pasuje do czarnej listy triage.
+ * Obsługuje: dokładny adres (`jan@domena.pl`), domenę z `@` (`@stomatologiapark.pl`)
+ * oraz samą nazwę domeny (`stomatologiapark.pl`, w tym subdomeny).
+ */
+function isBlacklistedSender_(fromHeader, senderEmail, blacklist) {
+  if (!blacklist || blacklist.length === 0) {
+    return false;
+  }
+  const email = (senderEmail || '').toLowerCase().trim();
+  const fromLower = (fromHeader || '').toLowerCase();
+  const domainPart = email.indexOf('@') !== -1 ? email.split('@')[1] : '';
+
+  return blacklist.some(function (rule) {
+    if (!rule) return false;
+    if (rule.charAt(0) === '@') {
+      const targetDomain = rule.slice(1);
+      return domainPart === targetDomain || domainPart.endsWith('.' + targetDomain);
+    }
+    if (rule.indexOf('@') !== -1) {
+      return email === rule || fromLower.indexOf(rule) !== -1;
+    }
+    return domainPart === rule || domainPart.endsWith('.' + rule);
+  });
+}
+
+function getWebAppUrl_() {
+  const propUrl = PropertiesService.getScriptProperties().getProperty(PROP_KEYS.WEB_APP_URL);
+  const url = (propUrl || CONFIG.WEB_APP_URL || '').trim();
+  return url;
+}
+
+function getOrCreateWebAppToken_() {
+  const props = PropertiesService.getScriptProperties();
+  let token = props.getProperty(PROP_KEYS.WEB_APP_TOKEN);
+  if (!token) {
+    token = Utilities.getUuid().replace(/-/g, '');
+    props.setProperty(PROP_KEYS.WEB_APP_TOKEN, token);
+  }
+  return token;
+}
+
+function buildWebAppLink_(baseUrl, queryParams) {
+  const pairs = [];
+  Object.keys(queryParams || {}).forEach(function (key) {
+    if (queryParams[key] !== undefined && queryParams[key] !== null && queryParams[key] !== '') {
+      pairs.push(encodeURIComponent(key) + '=' + encodeURIComponent(queryParams[key]));
+    }
+  });
+  const sep = baseUrl.indexOf('?') === -1 ? '?' : '&';
+  return pairs.length > 0 ? baseUrl + sep + pairs.join('&') : baseUrl;
 }

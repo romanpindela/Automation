@@ -34,7 +34,7 @@ Wszystkie ocenione wiadomości są automatycznie archiwizowane i oznaczane odpow
 |---|---|
 | **Nadawca / Temat** | Klikalny temat maila, kolorowy badge kategorii, nazwa nadawcy oraz data/godzina. |
 | **Podsumowanie** | Maksymalnie skondensowane 1–2 zdania po polsku: o co chodzi i czy wymagana jest reakcja/termin. |
-| **Akcja** | Mały przycisk **`Otwórz ↗`** (otwiera zarchiwizowany wątek w nowej karcie: `#all/<threadId>`) oraz przycisk **`✉`** (otwiera nowe okno odpowiedzi w Gmail). |
+| **Akcja** | Mały przycisk **`Otwórz ↗`** (otwiera zarchiwizowany wątek w nowej karcie: `#all/<threadId>`), **`✉`** (otwiera nowe okno odpowiedzi w Gmail) oraz **`🚫`** (dodaje adres lub całą domenę do czarnej listy triage — po wdrożeniu Web App). |
 
 ---
 
@@ -90,6 +90,25 @@ Skrypt sam archiwizuje wszystkie maile w Odebranych podczas uruchomień o 9:00 i
 3. Zaznacz **Pomiń skrzynkę odbiorczą (Archiwizuj)** i zapisz filtr.
 Skrypt bez problemu wykryje i oceni wszystkie dzisiejsze maile (nawet te już zarchiwizowane przez filtr Gmaila).
 
+### Krok 7 *(Opcjonalny, zalecany)*: Włącz przyciski czarnej listy (`🚫` i panel zarządzania)
+Aby bezpośrednio z maila jednym kliknięciem dodawać adresy lub całe domeny (np. `@stomatologiapark.pl`) do czarnej listy triage oraz przeglądać i usuwać wpisy:
+1. W edytorze Apps Script kliknij w prawym górnym rogu **Wdróż → Nowe wdrożenie**.
+2. Kliknij ikonę koła zębatego i wybierz typ **Aplikacja internetowa**.
+3. Ustaw:
+   * **Wykonaj jako:** `Ja`
+   * **Kto ma dostęp:** `Tylko ja` *(najwyższe bezpieczeństwo — panel jest dodatkowo chroniony prywatnym tokenem)*
+4. Kliknij **Wdróż** i skopiuj wygenerowany **URL aplikacji internetowej** (`https://script.google.com/macros/s/.../exec`).
+5. Wejdź w **Ustawienia projektu → Właściwości skryptu** i dodaj właściwość:
+   * **Właściwość:** `WEB_APP_URL`
+   * **Wartość:** `<skopiowany URL aplikacji internetowej>`
+6. Od kolejnego raportu przy każdym wierszu pojawi się przycisk **`🚫`** (wybór: zablokuj adres lub całą domenę), a w stopce przycisk **`⚙️ Zarządzaj czarną listą triage`**, który otwiera pełną listę wpisów z możliwością ich **usuwania** i ręcznego dodawania.
+
+### Jak dodać lub usunąć adres / domenę z czarnej listy?
+Masz 3 równoważne sposoby:
+1. **Z raportu mailowego (1-klik):** kliknij **`🚫`** przy dowolnym mailu (aby zablokować adres lub domenę) albo **`⚙️ Zarządzaj czarną listą triage`** w stopce raportu, aby podejrzeć wszystkie zablokowane adresy/domeny i usunąć wybrane przyciskiem **`Usuń`**.
+2. **Z poziomu kodu (`CONFIG.BLACKLIST_SENDERS`):** wpisz stałe pozycje, np. `['@stomatologiapark.pl', 'info@sklep.pl']` (aby usunąć — wykasuj wpis z tablicy i zapisz).
+3. **Z edytora Apps Script:** uruchom pomocnicze funkcje `listBlacklist()`, `addToBlacklist('@stomatologiapark.pl')` lub `removeFromBlacklist('@stomatologiapark.pl')` (albo edytuj właściwość `GMAIL_AI_TRIAGE_BLACKLIST_V1` w *Ustawienia projektu → Właściwości skryptu*).
+
 ---
 
 ## Najważniejsze opcje w `CONFIG`
@@ -104,6 +123,8 @@ Skrypt bez problemu wykryje i oceni wszystkie dzisiejsze maile (nawet te już za
 | `SEND_EMPTY_SUMMARY` | `false` | Gdy brak nowych nieprzetworzonych maili z dzisiaj — raport nie jest wysyłany. |
 | `MARK_ARCHIVED_AS_READ` | `false` | Czy oznaczać archiwizowane maile jako przeczytane. |
 | `VIP_SENDERS` | `[]` | Lista adresów/domen wymuszających sekcję **ISTOTNE WIADOMOŚCI**. |
+| `BLACKLIST_SENDERS` | `[]` | Stała czarna lista adresów/domen (np. `'@stomatologiapark.pl'`) pomijanych w triage. |
+| `WEB_APP_URL` | `''` | URL wdrożonej Aplikacji internetowej (można podać tu lub w Script Properties jako `WEB_APP_URL`). |
 
 ---
 
@@ -133,5 +154,5 @@ Skrypt bez problemu wykryje i oceni wszystkie dzisiejsze maile (nawet te już za
 
 * **Autor:** Roman Pindela (`roman.pindela@gmail.com`)
 * **GitHub:** [@romanpindela](https://github.com/romanpindela)
-* **Wersja:** 2.1.0
+* **Wersja:** 2.2.0
 * **Licencja:** MIT
