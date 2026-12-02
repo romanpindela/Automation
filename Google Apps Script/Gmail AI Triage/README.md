@@ -100,6 +100,18 @@ W pliku `Gmail-AI-Triage.js` w sekcji `CONFIG.VIP_SENDERS` możesz dopisać konk
 
 ---
 
+## Zrzuty ekranu (Konfiguracja)
+
+### Konfiguracja klucza API w Script Properties
+![Konfiguracja klucza API (1)](assets/api_keys_setup.jpg)
+
+![Konfiguracja klucza API (2)](assets/api_key_setup2.jpg)
+
+### Konfiguracja wyzwalaczy czasowych (6:00, 13:00, 18:00)
+![Konfiguracja wyzwalaczy czasowych](assets/triggers_setup.jpg)
+
+---
+
 ## Autor i wersja
 
 * **Autor:** Roman Pindela (`roman.pindela@gmail.com`)
