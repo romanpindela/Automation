@@ -1215,8 +1215,11 @@ function removeFromBlacklist(entry) {
 function doGet(e) {
   const params = (e && e.parameter) ? e.parameter : {};
   const expectedToken = getOrCreateWebAppToken_();
+  const activeEmail = (Session.getActiveUser().getEmail() || '').toLowerCase();
+  const ownerEmail = (Session.getEffectiveUser().getEmail() || '').toLowerCase();
+  const isOwnerSession = Boolean(activeEmail && ownerEmail && activeEmail === ownerEmail);
 
-  if (params.token !== expectedToken) {
+  if (!isOwnerSession && params.token !== expectedToken) {
     return HtmlService.createHtmlOutput(
       buildWebAppPage_(
         'Brak dostępu',
