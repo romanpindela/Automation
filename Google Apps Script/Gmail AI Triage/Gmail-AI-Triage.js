@@ -6,29 +6,33 @@
  * Opis:
  *   Skrypt Google Apps Script wykorzystujący Google Gemini API (Interactions API)
  *   do automatycznego porządkowania skrzynki Gmail codziennie o godz.
- *   9:00, 12:00 oraz 16:00 (strefa Europe/Warsaw).
+ *   9:00 oraz 15:00 (strefa Europe/Warsaw).
  *
- *   Zasada działania (Inbox Zero):
- *     1. Analizuje wszystkie nowe wątki z Odebranych i automatycznie je
- *        archiwizuje (oczyszczając skrzynkę odbiorczą).
- *     2. Klasyfikuje każdą wiadomość przez Gemini AI do jednej z 3 sekcji:
+ *   Zasada działania (Inbox Zero — tylko dzisiejsze nieprzetworzone maile):
+ *     1. Skanuje wszystkie nieprzetworzone maile z DZISIAJ (zarówno będące
+ *        jeszcze w Odebranych, jak i automatycznie zarchiwizowane filtrem Gmail).
+ *     2. Automatycznie archiwizuje wszystkie pozostałe w Odebranych maile
+ *        (poza własnymi raportami `[Gmail AI Triage]`).
+ *     3. Jeśli nie ma żadnych nowych, nieprzetworzonych maili z dzisiaj —
+ *        NIE wysyła raportu.
+ *     4. Klasyfikuje każdą wiadomość przez Gemini AI do jednej z 3 sekcji:
  *        - ISTOTNE WIADOMOŚCI (wyraźnie wyróżnione na samej górze raportu)
  *        - WARTO ZOBACZYĆ (część środkowa)
  *        - ZARCHIWIZOWANE POZOSTAŁE SPRAWY (część dolna)
- *     3. Wysyła maksymalnie skondensowany, profesjonalny raport HTML w formie
+ *     5. Wysyła maksymalnie skondensowany, profesjonalny raport HTML w formie
  *        czytelnych tabel z 1-2 zdaniowym podsumowaniem oraz małymi przyciskami
- *        otwierającymi dany mail lub okno nowej wiadomości w nowej karcie.
+ *        otwierającymi dany mail lub okno odpowiedzi w nowej karcie.
  *
  * Bezpieczeństwo:
  *   - Klucz GEMINI_API_KEY przechowywany wyłącznie w Script Properties.
  *   - `store: false` w Gemini Interactions API (brak zapisu treści maili w Google).
  *   - Automatyczny retry + fallback modeli przy błędach HTTP 503 / 429:
  *     gemini-3.8-flash -> gemini-3.5-flash-lite -> gemini-3.1-flash-lite.
- *   - Fail-safe: w razie całkowitej awarii API wiadomości nie są archiwizowane
- *     i zostaną ocenione przy kolejnym uruchomieniu.
+ *   - Fail-safe: w razie całkowitej awarii API wiadomości nie są oznaczane
+ *     jako przetworzone i zostaną ocenione przy kolejnym uruchomieniu.
  *
  * Autor:    Roman Pindela (roman.pindela@gmail.com)
- * Wersja:   2.0.0
+ * Wersja:   2.1.0
  * Licencja: MIT
  */
 
@@ -48,26 +52,29 @@ const CONFIG = {
   RETRY_ATTEMPTS_PER_MODEL: 2,
   RETRY_BASE_DELAY_MS: 2000,
 
-  // Godziny codziennego uruchamiania (strefa Europe/Warsaw): 9:00, 12:00, 16:00
-  SCHEDULE_HOURS: [9, 12, 16],
+  // Godziny codziennego uruchamiania (strefa Europe/Warsaw): 9:00 i 15:00
+  SCHEDULE_HOURS: [9, 15],
   TIMEZONE: 'Europe/Warsaw',
 
   // Adres odbiorcy raportu (puste '' = aktualny właściciel konta Gmail)
   SUMMARY_RECIPIENT: '',
   SUMMARY_SUBJECT_PREFIX: '[Gmail AI Triage]',
 
-  // Czy wysyłać raport, gdy w danym przebiegu nie było żadnych nowych maili?
+  // Jeśli nie ma nowych nieprzetworzonych maili z dzisiaj -> NIE wysyłaj raportu
   SEND_EMPTY_SUMMARY: false,
 
-  // Czy pomijać wiadomości oznaczone gwiazdką (Starred) podczas archiwizacji?
-  SKIP_STARRED: true,
+  // Automatyczna archiwizacja WSZYSTKICH maili z Odebranych (poza własnymi raportami)
+  AUTO_ARCHIVE_ALL_INBOX: true,
+
+  // Czy pomijać maile oznaczone gwiazdką przy archiwizacji? (false = archiwizuje wszystkie)
+  SKIP_STARRED: false,
 
   // Czy oznaczać zarchiwizowane wiadomości jako przeczytane? (false = zachowuje stan)
   MARK_ARCHIVED_AS_READ: false,
 
-  // Zakres analizy pojedynczego uruchomienia
-  SEARCH_DAYS_BACK: 2,          // Ile dni wstecz szukać w Odebranych
-  MAX_THREADS_PER_RUN: 45,      // Maks. liczba wątków na 1 uruchomienie
+  // Zakres analizy pojedynczego uruchomienia (tylko maile z DZISIAJ wg TIMEZONE)
+  ONLY_TODAY: true,
+  MAX_THREADS_PER_RUN: 50,      // Maks. liczba wątków na 1 uruchomienie
   BATCH_SIZE: 10,               // Ile maili wysyłać w 1 zapytaniu do Gemini
   MAX_BODY_CHARS: 900,          // Ile znaków treści maila przekazywać do oceny AI
 
@@ -121,8 +128,9 @@ const PROP_KEYS = {
 // ============================================================================
 
 /**
- * Główna funkcja uruchamiana przez wyzwalacze czasowe (9:00, 12:00, 16:00).
- * Ocenia nowe maile w Odebranych, archiwizuje je i wysyła 3-sekcyjny raport HTML.
+ * Główna funkcja uruchamiana przez wyzwalacze czasowe (9:00 i 15:00).
+ * Archiwizuje wszystkie maile w Odebranych, ocenia dzisiejsze nieprzetworzone
+ * wiadomości i wysyła 3-sekcyjny raport HTML (tylko gdy są nowe maile).
  */
 function runGmailAiTriage() {
   executeTriage_({ dryRun: false });
@@ -130,16 +138,16 @@ function runGmailAiTriage() {
 
 /**
  * BEZPIECZNY TRYB TESTOWY (Dry Run):
- * Klasyfikuje maile przez Gemini AI i wysyła podgląd raportu HTML na skrzynkę,
- * ale NIE archiwizuje żadnych wiadomości i NIE zapisuje stanu przetworzenia.
+ * Klasyfikuje dzisiejsze nieprzetworzone maile przez Gemini AI i wysyła podgląd
+ * raportu HTML na skrzynkę, ale NIE archiwizuje wiadomości i NIE zapisuje stanu.
  */
 function testDryRun() {
   executeTriage_({ dryRun: true });
 }
 
 /**
- * Konfiguruje 3 codzienne wyzwalacze czasowe: 9:00, 12:00 i 16:00 (Europe/Warsaw).
- * Bezpieczna do ponownego uruchomienia — usuwa stare triggery przed dodaniem nowych.
+ * Usuwa WSZYSTKIE poprzednie wyzwalacze w projekcie i tworzy 2 nowe codzienne
+ * wyzwalacze czasowe: 9:00 oraz 15:00 (Europe/Warsaw).
  */
 function setupTriggers() {
   const handlerName = 'runGmailAiTriage';
@@ -147,10 +155,8 @@ function setupTriggers() {
 
   let removed = 0;
   existing.forEach(function (trigger) {
-    if (trigger.getHandlerFunction() === handlerName) {
-      ScriptApp.deleteTrigger(trigger);
-      removed++;
-    }
+    ScriptApp.deleteTrigger(trigger);
+    removed++;
   });
 
   CONFIG.SCHEDULE_HOURS.forEach(function (hour) {
@@ -164,11 +170,11 @@ function setupTriggers() {
   });
 
   Logger.log(
-    'Skonfigurowano wyzwalacze dla %s: codziennie o %s (%s). Usunięto poprzednich: %s.',
+    'Usunięto poprzednich wyzwalaczy: %s. Utworzono nowe wyzwalacze dla %s: codziennie o %s (%s).',
+    removed,
     handlerName,
     CONFIG.SCHEDULE_HOURS.map(function (h) { return String(h).padStart(2, '0') + ':00'; }).join(', '),
-    CONFIG.TIMEZONE,
-    removed
+    CONFIG.TIMEZONE
   );
 }
 
@@ -208,26 +214,22 @@ function executeTriage_(options) {
   const startTime = new Date();
   const apiKey = getGeminiApiKey_();
 
-  Logger.log('=== Start Gmail AI Triage v2.0 (dryRun=%s) ===', dryRun);
+  Logger.log('=== Start Gmail AI Triage v2.1 (dryRun=%s) ===', dryRun);
 
   const labels = dryRun ? null : ensureLabelsExist_();
   const processedMap = loadProcessedMap_();
 
-  const candidates = fetchInboxCandidates_(processedMap);
-  Logger.log('Znaleziono nowych wątków do oceny: %s', candidates.length);
+  // 0. Automatyczna archiwizacja wszystkich pozostałych maili z Odebranych (poza własnymi raportami)
+  if (!dryRun && CONFIG.AUTO_ARCHIVE_ALL_INBOX) {
+    archiveAllInboxThreads_();
+  }
+
+  // 1. Pobierz wyłącznie dzisiejsze, nieprzetworzone jeszcze wiadomości (zarówno z Inbox, jak i zarchiwizowane)
+  const candidates = fetchTodaysUnprocessedThreads_(processedMap, startTime);
+  Logger.log('Znaleziono dzisiejszych nieprzetworzonych wątków do oceny: %s', candidates.length);
 
   if (candidates.length === 0) {
-    if (CONFIG.SEND_EMPTY_SUMMARY || dryRun) {
-      sendSummaryEmail_({
-        importantItems: [],
-        worthCheckingItems: [],
-        otherItems: [],
-        dryRun: dryRun,
-        runDate: startTime,
-        modelUsed: CONFIG.GEMINI_MODELS[0]
-      });
-    }
-    Logger.log('Brak nowych wiadomości do przetworzenia. Koniec.');
+    Logger.log('Brak nieprzetworzonych maili z dzisiaj — raport nie jest wysyłany. Koniec.');
     return;
   }
 
@@ -334,21 +336,59 @@ function executeTriage_(options) {
 }
 
 // ============================================================================
-// POBIERANIE WIADOMOŚCI Z GMAIL
+// POBIERANIE WIADOMOŚCI Z GMAIL I AUTO-ARCHIWIZACJA SKRZYNKI
 // ============================================================================
 
 /**
- * Pobiera nowe/zaktualizowane wątki z Odebranych (pomijając własne raporty).
- * @param {Object<string, string>} processedMap
- * @returns {Array<Object>}
+ * Automatycznie archiwizuje wszystkie wątki znajdujące się w Odebranych (Inbox),
+ * z wyjątkiem własnych raportów `[Gmail AI Triage]` (oraz opcjonalnie gwiazdkowanych).
  */
-function fetchInboxCandidates_(processedMap) {
-  const queryParts = ['in:inbox', 'newer_than:' + CONFIG.SEARCH_DAYS_BACK + 'd'];
+function archiveAllInboxThreads_() {
+  const queryParts = ['in:inbox'];
   if (CONFIG.SKIP_STARRED) {
     queryParts.push('-is:starred');
   }
 
-  const threads = GmailApp.search(queryParts.join(' '), 0, CONFIG.MAX_THREADS_PER_RUN);
+  const inboxThreads = GmailApp.search(queryParts.join(' '), 0, 100);
+  let archived = 0;
+
+  inboxThreads.forEach(function (thread) {
+    const subject = thread.getFirstMessageSubject() || '';
+    if (subject.indexOf(CONFIG.SUMMARY_SUBJECT_PREFIX) === 0) {
+      return; // Własne raporty zostają w Odebranych
+    }
+    try {
+      if (CONFIG.MARK_ARCHIVED_AS_READ) {
+        thread.markRead();
+      }
+      thread.moveToArchive();
+      archived++;
+    } catch (err) {
+      Logger.log('Błąd auto-archiwizacji wątku %s: %s', thread.getId(), err.message);
+    }
+  });
+
+  if (archived > 0) {
+    Logger.log('Automatycznie zarchiwizowano wątków z Odebranych: %s', archived);
+  }
+}
+
+/**
+ * Pobiera wyłącznie DZISIEJSZE (wg CONFIG.TIMEZONE) nieprzetworzone jeszcze wątki
+ * z całej skrzynki (niezależnie od tego, czy są w Odebranych, czy już zarchiwizowane).
+ * Pomija Kosz, Spam, Szkice, czyste wiadomości wysłane przez użytkownika oraz własne raporty.
+ *
+ * @param {Object<string, string>} processedMap
+ * @param {Date} nowDate
+ * @returns {Array<Object>}
+ */
+function fetchTodaysUnprocessedThreads_(processedMap, nowDate) {
+  const todayIso = Utilities.formatDate(nowDate, CONFIG.TIMEZONE, 'yyyy-MM-dd');
+
+  // Szukamy z zapasem newer_than:2d, a dokładną granicę "dzisiaj" (00:00-23:59 Europe/Warsaw)
+  // weryfikujemy precyzyjnie po dacie ostatniej wiadomości w JS (bez błędów strefy czasowej Gmaila).
+  const query = 'newer_than:2d -in:trash -in:spam -in:drafts';
+  const threads = GmailApp.search(query, 0, CONFIG.MAX_THREADS_PER_RUN);
   const myEmail = Session.getActiveUser().getEmail().toLowerCase();
   const results = [];
 
@@ -369,7 +409,15 @@ function fetchInboxCandidates_(processedMap) {
     const lastMsg = messages[messages.length - 1];
     const lastMessageId = lastMsg.getId();
 
-    // Jeśli wątek był już oceniany i nie ma nowszej wiadomości -> pomiń
+    // Filtr: tylko maile z DZISIAJ w lokalnej strefie czasowej
+    if (CONFIG.ONLY_TODAY) {
+      const msgDateIso = Utilities.formatDate(lastMsg.getDate(), CONFIG.TIMEZONE, 'yyyy-MM-dd');
+      if (msgDateIso !== todayIso) {
+        return;
+      }
+    }
+
+    // Jeśli wątek był już oceniany i nie pojawiła się w nim żadna nowsza wiadomość -> pomiń
     if (processedMap[threadId] === lastMessageId) {
       return;
     }
@@ -378,9 +426,14 @@ function fetchInboxCandidates_(processedMap) {
     const senderInfo = parseSender_(fromRaw);
     const to = lastMsg.getTo() || '';
     const cc = lastMsg.getCc() || '';
-    const date = lastMsg.getDate();
     const isDirectToMe = to.toLowerCase().indexOf(myEmail) !== -1;
 
+    // Pomijamy czyste maile wysłane przez użytkownika do innych osób (nieadresowane do siebie)
+    if (senderInfo.email.toLowerCase() === myEmail && !isDirectToMe) {
+      return;
+    }
+
+    const date = lastMsg.getDate();
     const rawBody = lastMsg.getPlainBody() || '';
     const cleanBody = rawBody
       .replace(/\r\n/g, '\n')
@@ -818,9 +871,9 @@ function buildSummaryHtml_(params, timeStr, total) {
     sectionOther +
     // Stopka
     '<div style="margin-top:16px;padding-top:10px;border-top:1px solid #e8eaed;font-size:11px;color:#70757a;">' +
-    'Gmail AI Triage v2.0 • Model: <code>' +
+    'Gmail AI Triage v2.1 • Model: <code>' +
     escapeHtml_(params.modelUsed || CONFIG.GEMINI_MODELS[0]) +
-    '</code> • Harmonogram: 09:00, 12:00, 16:00 • Etykiety: <code>' +
+    '</code> • Harmonogram: 09:00, 15:00 • Etykiety: <code>' +
     escapeHtml_(CONFIG.LABELS.PARENT) +
     '</code>' +
     '</div>' +

@@ -2,9 +2,9 @@
 
 [![Google Apps Script](https://img.shields.io/badge/Google%20Apps%20Script-V8-4285F4.svg)](https://developers.google.com/apps-script)
 [![Gemini API](https://img.shields.io/badge/Gemini%20API-gemini--3.8--flash-8E75B2.svg)](https://ai.google.dev/)
-[![Schedule](https://img.shields.io/badge/Harmonogram-09%3A00%20%7C%2012%3A00%20%7C%2016%3A00-brightgreen.svg)](#krok-6-uruchomienie-harmonogramu-900-1200-1600)
+[![Schedule](https://img.shields.io/badge/Harmonogram-09%3A00%20%7C%2015%3A00-brightgreen.svg)](#krok-6-uruchomienie-harmonogramu-900-i-1500)
 
-Chmurowy automat działający 24/7 (bez konieczności włączonego komputera), który **3 razy dziennie — o 9:00, 12:00 i 16:00 (`Europe/Warsaw`)** — skanuje skrzynkę odbiorczą Gmail, **archiwizuje wszystkie ocenione wiadomości (Inbox Zero)** i wysyła maksymalnie skondensowany, profesjonalny raport HTML w formie 3 czytelnych tabel z 1–2 zdaniowym podsumowaniem oraz przyciskami otwierającymi maila lub okno odpowiedzi w nowej karcie.
+Chmurowy automat działający 24/7 (bez konieczności włączonego komputera), który **2 razy dziennie — o 9:00 i 15:00 (`Europe/Warsaw`)** — automatycznie archiwizuje wszystkie maile z Odebranych (Inbox Zero), analizuje **wyłącznie dzisiejsze nieprzetworzone jeszcze wiadomości** (zarówno z Odebranych, jak i automatycznie zarchiwizowane filtrem Gmail) i wysyła maksymalnie skondensowany raport HTML w formie 3 czytelnych tabel. **Jeśli danego dnia nie pojawiły się żadne nowe nieprzetworzone maile, raport nie jest wysyłany.**
 
 ---
 
@@ -77,12 +77,18 @@ W `CONFIG.VIP_SENDERS` możesz dopisać konkretne adresy e-mail lub domeny (np. 
 2. Zatwierdź uprawnienia Google przy pierwszym uruchomieniu.
 3. Sprawdź maila `[Gmail AI Triage] [TEST]` — zobaczysz gotowy układ 3 tabel bez archiwizowania żadnych wiadomości.
 
-### Krok 6: Uruchomienie harmonogramu (9:00, 12:00, 16:00)
-1. Wybierz z górnej listy funkcję **`setupTriggers`** i kliknij **Uruchom** (automatycznie usunie stare wyzwalacze i utworzy nowe).
-2. Skrypt ustawi 3 codzienne wyzwalacze dla funkcji `runGmailAiTriage`:
+### Krok 6: Uruchomienie harmonogramu (9:00 i 15:00)
+1. Wybierz z górnej listy funkcję **`setupTriggers`** i kliknij **Uruchom** — automatycznie **usunie wszystkie poprzednie wyzwalacze** i utworzy 2 nowe.
+2. Skrypt ustawi 2 codzienne wyzwalacze dla funkcji `runGmailAiTriage`:
    * **09:00** (`Europe/Warsaw`)
-   * **12:00** (`Europe/Warsaw`)
-   * **16:00** (`Europe/Warsaw`)
+   * **15:00** (`Europe/Warsaw`)
+
+### *(Opcjonalnie)* Natychmiastowa auto-archiwizacja w Gmailu od razu po nadejściu maila
+Skrypt sam archiwizuje wszystkie maile w Odebranych podczas uruchomień o 9:00 i 15:00. Jeśli chcesz, aby **każdy przychodzący mail znikał z Odebranych natychmiast po otrzymaniu** (a w Odebranych pojawiały się wyłącznie raporty z triage):
+1. W Gmailu wejdź w **Ustawienia → Filtry i zablokowane adresy → Utwórz nowy filtr**.
+2. W polu **Nie zawiera słów** wpisz: `"[Gmail AI Triage]"` i kliknij **Utwórz filtr**.
+3. Zaznacz **Pomiń skrzynkę odbiorczą (Archiwizuj)** i zapisz filtr.
+Skrypt bez problemu wykryje i oceni wszystkie dzisiejsze maile (nawet te już zarchiwizowane przez filtr Gmaila).
 
 ---
 
@@ -91,9 +97,11 @@ W `CONFIG.VIP_SENDERS` możesz dopisać konkretne adresy e-mail lub domeny (np. 
 | Opcja | Domyślna wartość | Opis |
 |---|---|---|
 | `GEMINI_MODELS` | `['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']` | Kolejność modeli Gemini API z automatycznym retry i fallbackiem przy HTTP 503/429. |
-| `SCHEDULE_HOURS` | `[9, 12, 16]` | Godziny codziennych uruchomień (strefa `Europe/Warsaw`). |
-| `SKIP_STARRED` | `true` | Czy pomijać maile oznaczone gwiazdką podczas archiwizacji. |
-| `SEND_EMPTY_SUMMARY` | `false` | Czy wysyłać raport, gdy w danym przebiegu nie było nowych maili. |
+| `SCHEDULE_HOURS` | `[9, 15]` | Godziny codziennych uruchomień (strefa `Europe/Warsaw`). |
+| `AUTO_ARCHIVE_ALL_INBOX` | `true` | Automatycznie archiwizuje wszystkie maile z Odebranych (poza raportami `[Gmail AI Triage]`). |
+| `ONLY_TODAY` | `true` | Ogranicza triage wyłącznie do dzisiejszych nieprzetworzonych maili (wg `Europe/Warsaw`). |
+| `SKIP_STARRED` | `false` | `false` = archiwizuje również maile z gwiazdką. |
+| `SEND_EMPTY_SUMMARY` | `false` | Gdy brak nowych nieprzetworzonych maili z dzisiaj — raport nie jest wysyłany. |
 | `MARK_ARCHIVED_AS_READ` | `false` | Czy oznaczać archiwizowane maile jako przeczytane. |
 | `VIP_SENDERS` | `[]` | Lista adresów/domen wymuszających sekcję **ISTOTNE WIADOMOŚCI**. |
 
@@ -101,9 +109,9 @@ W `CONFIG.VIP_SENDERS` możesz dopisać konkretne adresy e-mail lub domeny (np. 
 
 ## Funkcje pomocnicze
 
-* `testDryRun()` — pełna klasyfikacja i podgląd raportu HTML **bez archiwizowania**.
+* `testDryRun()` — pełna klasyfikacja dzisiejszych nieprzetworzonych maili i podgląd raportu HTML **bez archiwizowania**.
 * `runGmailAiTriage()` — uruchomienie produkcyjne (wywoływane automatycznie przez wyzwalacze).
-* `setupTriggers()` — tworzy/odświeża wyzwalacze na 9:00, 12:00 i 16:00.
+* `setupTriggers()` — usuwa wszystkie stare wyzwalacze i tworzy nowe na **9:00** i **15:00**.
 * `removeTriggers()` — wyłącza automat (usuwa wszystkie wyzwalacze).
 * `resetProcessedHistory()` — czyści pamięć ocenionych wątków (do testów).
 
@@ -116,7 +124,7 @@ W `CONFIG.VIP_SENDERS` możesz dopisać konkretne adresy e-mail lub domeny (np. 
 
 ![Konfiguracja klucza API (2)](assets/api_key_setup2.jpg)
 
-### Konfiguracja wyzwalaczy czasowych (9:00, 12:00, 16:00)
+### Konfiguracja wyzwalaczy czasowych (9:00 i 15:00)
 ![Konfiguracja wyzwalaczy czasowych](assets/triggers_setup.jpg)
 
 ---
@@ -125,5 +133,5 @@ W `CONFIG.VIP_SENDERS` możesz dopisać konkretne adresy e-mail lub domeny (np. 
 
 * **Autor:** Roman Pindela (`roman.pindela@gmail.com`)
 * **GitHub:** [@romanpindela](https://github.com/romanpindela)
-* **Wersja:** 2.0.0
+* **Wersja:** 2.1.0
 * **Licencja:** MIT

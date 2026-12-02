@@ -61,7 +61,7 @@ Automation/
 
 ### 2. Google Apps Script Automations (`/Google Apps Script`)
 
-* [**Gmail AI Triage**](Google%20Apps%20Script/Gmail%20AI%20Triage/README.md) — Scheduled 3x daily (9:00, 12:00, 16:00) Inbox Zero Gmail AI classifier using Gemini API (`gemini-3.8-flash` with auto-fallback) that archives all evaluated emails and sends a compact 3-tier HTML table digest (*Istotne*, *Warto zobaczyć*, *Pozostałe*) with quick open/reply buttons.
+* [**Gmail AI Triage**](Google%20Apps%20Script/Gmail%20AI%20Triage/README.md) — Scheduled 2x daily (9:00, 15:00) Inbox Zero Gmail AI classifier using Gemini API (`gemini-3.8-flash` with auto-fallback) that auto-archives all inbox emails, triages today's unprocessed messages only (skips report when none), and sends a compact 3-tier HTML table digest (*Istotne*, *Warto zobaczyć*, *Pozostałe*) with quick open/reply buttons.
 * [**Market Raport**](Google%20Apps%20Script/Market%20Raport/README.md) — Tracks real-time prices across cryptocurrencies, equities, forex, commodities, and treasury yields using public APIs, archives rows in Google Sheets, and emails formatted HTML reports.
 * [**Migawka wydarzeń**](Google%20Apps%20Script/Migawka%20wydarze%C5%84/README.md) — Automated event and news aggregation system integrating Google Sheets, Google Sites, and Gmail newsletters.
 * [**Rejestr badań okresowych**](Google%20Apps%20Script/Rejestr%20bada%C5%84%20okresowych/README.md) — Monitors periodic medical examination dates in Google Sheets and synchronizes reminders with Google Calendar.
