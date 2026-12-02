@@ -34,22 +34,22 @@ Wszystkie ocenione wiadomości są automatycznie archiwizowane i oznaczane odpow
 |---|---|
 | **Nadawca / Temat** | Klikalny temat maila, kolorowy badge kategorii, nazwa nadawcy oraz data/godzina. |
 | **Podsumowanie** | Maksymalnie skondensowane 1–2 zdania po polsku: o co chodzi i czy wymagana jest reakcja/termin. |
-| **Akcja** | Mały przycisk **`Otwórz ↗`** (otwiera zarchiwizowany wątek w nowej karcie: `#all/<threadId>`), **`✉`** (otwiera nowe okno odpowiedzi w Gmail) oraz **`🚫`** (dodaje adres lub całą domenę do czarnej listy triage — po wdrożeniu Web App). |
+| **Akcja** | **`Otwórz ↗`** (otwiera zarchiwizowany wątek w nowej karcie: `#all/<threadId>`), **`✉`** (otwiera nowe okno odpowiedzi w Gmail) oraz **`🚫`** (dodaje adres lub całą domenę do czarnej listy triage). |
 
 ---
 
 ## Mechanizmy bezpieczeństwa i niezawodności
 
 1. **Automatyczny retry + fallback modeli (HTTP 503 / 429):** w razie przeciążenia `gemini-3.8-flash` skrypt ponawia próbę i automatycznie przełącza się na `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite`.
-2. **Zasada Fail-Safe:** jeśli wszystkie modele API zawiodą, wiadomości **nie są archiwizowane** — zostają w Odebranych do ponownej oceny w kolejnym przebiegu.
+2. **Zasada Fail-Safe:** jeśli wszystkie modele API zawiodą, wiadomości nie są oznaczane jako przetworzone i zostają do ponownej oceny przy kolejnym uruchomieniu.
 3. **Prywatność danych:** wywołanie Gemini Interactions API ustawia `store: false` — treść maili nie jest przechowywana na serwerach Gemini.
-4. **Bezpieczne przechowywanie klucza API:** `GEMINI_API_KEY` jest trzymany wyłącznie w **Script Properties** (nigdy w kodzie).
+4. **Bezpieczne przechowywanie sekretów:** `GEMINI_API_KEY` oraz `WEB_APP_URL` przechowywane są w **Script Properties** (nigdy w kodzie repozytorium).
 5. **Śledzenie odpowiedzi w wątkach:** zapamiętywane jest `lastMessageId`. Jeśli w zarchiwizowanym wątku pojawi się nowa odpowiedź, trafi on ponownie do raportu.
 6. **Tryb testowy (`testDryRun`):** generuje i wysyła podgląd raportu HTML **bez archiwizowania** jakichkolwiek wiadomości.
 
 ---
 
-## Instalacja i konfiguracja krok po kroku
+## Kompletna instrukcja konfiguracji (krok po kroku)
 
 ### Krok 1: Uzyskaj klucz Gemini API
 1. Wejdź na [Google AI Studio — API Keys](https://aistudio.google.com/apikey).
@@ -58,56 +58,88 @@ Wszystkie ocenione wiadomości są automatycznie archiwizowane i oznaczane odpow
 ### Krok 2: Utwórz projekt Google Apps Script
 1. Otwórz [script.google.com](https://script.google.com/) na koncie Google, którego skrzynkę chcesz porządkować.
 2. Kliknij **Nowy projekt** i nazwij go np. `Gmail AI Triage`.
-3. Wklej całą zawartość pliku [`Gmail-AI-Triage.js`](Gmail-AI-Triage.js) do pliku `Kod.gs`.
-4. *(Opcjonalnie)* W **Ustawienia projektu** włącz `appsscript.json` i wklej zawartość [`appsscript.json`](appsscript.json).
+3. Wklej całą zawartość pliku [`Gmail-AI-Triage.js`](Gmail-AI-Triage.js) do pliku `Kod.gs` (zastępując domyślną pustą funkcję).
+4. *(Opcjonalnie)* W **Ustawienia projektu** zaznacz **Pokaż plik manifestu „appsscript.json” w edytorze**, a następnie wklej zawartość [`appsscript.json`](appsscript.json).
 5. Zapisz projekt (`Ctrl + S`).
 
-### Krok 3: Zapisz klucz API w Script Properties
+### Krok 3: Skonfiguruj Script Properties (`GEMINI_API_KEY`)
 1. W lewym menu Apps Script kliknij **Ustawienia projektu** (ikona koła zębatego).
-2. W sekcji **Właściwości skryptu** (Script Properties) dodaj właściwość:
+2. Przewiń do sekcji **Właściwości skryptu** (Script Properties) i kliknij **Dodaj właściwość skryptu**:
    * **Właściwość:** `GEMINI_API_KEY`
    * **Wartość:** `<Twój klucz z Google AI Studio>`
 3. Kliknij **Zapisz właściwości skryptu**.
 
-### Krok 4: Dostosuj listę VIP (opcjonalnie)
-W `CONFIG.VIP_SENDERS` możesz dopisać konkretne adresy e-mail lub domeny (np. adres Anety, przedszkola, `@gov.pl`), aby zawsze trafiały na górę raportu do sekcji **ISTOTNE WIADOMOŚCI**.
+![Konfiguracja klucza API (1)](assets/api_keys_setup.jpg)
+
+![Konfiguracja klucza API (2)](assets/api_key_setup2.jpg)
+
+### Krok 4: Wdróż panel czarnej listy jako Web App (`🚫` i `⚙️ Zarządzaj czarną listą`)
+Dzięki temu z poziomu każdego raportu możesz 1 kliknięciem zablokować nadawcę lub całą domenę (np. `@stomatologiapark.pl`), a także przeglądać i usuwać wpisy:
+1. W prawym górnym rogu edytora Apps Script kliknij **Wdróż → Nowe wdrożenie**.
+2. Kliknij ikonę koła zębatego i wybierz typ **Aplikacja internetowa**.
+3. Ustaw:
+   * **Opis:** `Gmail AI Triage Web App`
+   * **Wykonaj jako:** `Ja`
+   * **Kto ma dostęp:** `Tylko ja`
+4. Kliknij **Wdróż** (przy pierwszym wdrożeniu zatwierdź uprawnienia Google).
+5. Skopiuj wygenerowany **URL aplikacji internetowej** (`https://script.google.com/macros/s/.../exec`).
+6. Wróć do **Ustawienia projektu → Właściwości skryptu** i dodaj drugą właściwość:
+   * **Właściwość:** `WEB_APP_URL`
+   * **Wartość:** `<skopiowany URL aplikacji internetowej>`
+7. Kliknij **Zapisz właściwości skryptu**.
+
+> **Wskazówka:** Jako właściciel konta możesz dodać ten link Web App do zakładek przeglądarki — otworzy panel zarządzania czarną listą bezpośrednio (bez potrzeby podawania tokenu w URL).
 
 ### Krok 5: Wykonaj bezpieczny test (`testDryRun`)
-1. Wybierz z górnej listy funkcję **`testDryRun`** i kliknij **Uruchom**.
-2. Zatwierdź uprawnienia Google przy pierwszym uruchomieniu.
-3. Sprawdź maila `[Gmail AI Triage] [TEST]` — zobaczysz gotowy układ 3 tabel bez archiwizowania żadnych wiadomości.
+1. W edytorze wybierz z górnej listy funkcję **`testDryRun`** i kliknij **Uruchom**.
+2. Przy pierwszym uruchomieniu zatwierdź uprawnienia (**Sprawdź uprawnienia → Twoje konto → Zaawansowane → Otwórz: Gmail AI Triage → Zezwól**).
+3. Jeśli dzisiaj przyszły nieprzetworzone maile, otrzymasz maila `[Gmail AI Triage] [TEST]` z podglądem 3 tabel — bez archiwizowania żadnych wiadomości.
 
 ### Krok 6: Uruchomienie harmonogramu (9:00 i 15:00)
-1. Wybierz z górnej listy funkcję **`setupTriggers`** i kliknij **Uruchom** — automatycznie **usunie wszystkie poprzednie wyzwalacze** i utworzy 2 nowe.
-2. Skrypt ustawi 2 codzienne wyzwalacze dla funkcji `runGmailAiTriage`:
+1. Wybierz z górnej listy funkcję **`setupTriggers`** i kliknij **Uruchom**.
+2. Funkcja automatycznie **usunie wszystkie poprzednie wyzwalacze** i utworzy 2 nowe wyzwalacze dla `runGmailAiTriage`:
    * **09:00** (`Europe/Warsaw`)
    * **15:00** (`Europe/Warsaw`)
+3. Wyzwalacze możesz zweryfikować w zakładce **Reguły** (ikona zegara po lewej stronie).
 
-### *(Opcjonalnie)* Natychmiastowa auto-archiwizacja w Gmailu od razu po nadejściu maila
+![Konfiguracja wyzwalaczy czasowych](assets/triggers_setup.jpg)
+
+### Krok 7 *(Opcjonalnie)*: Natychmiastowa auto-archiwizacja w Gmailu od razu po nadejściu maila
 Skrypt sam archiwizuje wszystkie maile w Odebranych podczas uruchomień o 9:00 i 15:00. Jeśli chcesz, aby **każdy przychodzący mail znikał z Odebranych natychmiast po otrzymaniu** (a w Odebranych pojawiały się wyłącznie raporty z triage):
 1. W Gmailu wejdź w **Ustawienia → Filtry i zablokowane adresy → Utwórz nowy filtr**.
 2. W polu **Nie zawiera słów** wpisz: `"[Gmail AI Triage]"` i kliknij **Utwórz filtr**.
 3. Zaznacz **Pomiń skrzynkę odbiorczą (Archiwizuj)** i zapisz filtr.
-Skrypt bez problemu wykryje i oceni wszystkie dzisiejsze maile (nawet te już zarchiwizowane przez filtr Gmaila).
 
-### Krok 7 *(Opcjonalny, zalecany)*: Włącz przyciski czarnej listy (`🚫` i panel zarządzania)
-Aby bezpośrednio z maila jednym kliknięciem dodawać adresy lub całe domeny (np. `@stomatologiapark.pl`) do czarnej listy triage oraz przeglądać i usuwać wpisy:
-1. W edytorze Apps Script kliknij w prawym górnym rogu **Wdróż → Nowe wdrożenie**.
-2. Kliknij ikonę koła zębatego i wybierz typ **Aplikacja internetowa**.
-3. Ustaw:
-   * **Wykonaj jako:** `Ja`
-   * **Kto ma dostęp:** `Tylko ja` *(najwyższe bezpieczeństwo — panel jest dodatkowo chroniony prywatnym tokenem)*
-4. Kliknij **Wdróż** i skopiuj wygenerowany **URL aplikacji internetowej** (`https://script.google.com/macros/s/.../exec`).
-5. Wejdź w **Ustawienia projektu → Właściwości skryptu** i dodaj właściwość:
-   * **Właściwość:** `WEB_APP_URL`
-   * **Wartość:** `<skopiowany URL aplikacji internetowej>`
-6. Od kolejnego raportu przy każdym wierszu pojawi się przycisk **`🚫`** (wybór: zablokuj adres lub całą domenę), a w stopce przycisk **`⚙️ Zarządzaj czarną listą triage`**, który otwiera pełną listę wpisów z możliwością ich **usuwania** i ręcznego dodawania.
+---
 
-### Jak dodać lub usunąć adres / domenę z czarnej listy?
-Masz 3 równoważne sposoby:
-1. **Z raportu mailowego (1-klik):** kliknij **`🚫`** przy dowolnym mailu (aby zablokować adres lub domenę) albo **`⚙️ Zarządzaj czarną listą triage`** w stopce raportu, aby podejrzeć wszystkie zablokowane adresy/domeny i usunąć wybrane przyciskiem **`Usuń`**.
-2. **Z poziomu kodu (`CONFIG.BLACKLIST_SENDERS`):** wpisz stałe pozycje, np. `['@stomatologiapark.pl', 'info@sklep.pl']` (aby usunąć — wykasuj wpis z tablicy i zapisz).
-3. **Z edytora Apps Script:** uruchom pomocnicze funkcje `listBlacklist()`, `addToBlacklist('@stomatologiapark.pl')` lub `removeFromBlacklist('@stomatologiapark.pl')` (albo edytuj właściwość `GMAIL_AI_TRIAGE_BLACKLIST_V1` w *Ustawienia projektu → Właściwości skryptu*).
+## Zarządzanie czarną listą (dodawanie i usuwanie domen / adresów)
+
+1. **Przycisk `🚫` w raporcie mailowym:** otwiera wybór **„Zablokuj adres”** lub **„Zablokuj całą domenę”** (np. `@stomatologiapark.pl`).
+2. **Przycisk `⚙️ Zarządzaj czarną listą triage` w stopce raportu (lub bezpośredni link Web App):** wyświetla wszystkie zablokowane adresy i domeny z formularzem **+ Dodaj** oraz przyciskiem **Usuń** przy każdym wpisie.
+3. **Stała lista w kodzie (`CONFIG.BLACKLIST_SENDERS`):** np. `['@stomatologiapark.pl', 'info@sklep.pl']`.
+4. **Funkcje w edytorze Apps Script:** `listBlacklist()`, `addToBlacklist('@domena.pl')`, `removeFromBlacklist('@domena.pl')`.
+
+---
+
+## Aktualizacja kodu w przyszłości (ważne dla Web App)
+
+Gdy wkleisz nowszą wersję [`Gmail-AI-Triage.js`](Gmail-AI-Triage.js) do Apps Script:
+1. Zapisz plik (`Ctrl + S`).
+2. Aby zmiany zadziałały również w panelu Web App **bez zmiany adresu `WEB_APP_URL`**, kliknij:
+   **Wdróż → Zarządzaj wdrożeniami → ikona ołówka (Edytuj) → Wersja: Nowa wersja → Wdróż**.
+3. Jeśli zmieniły się godziny w `CONFIG.SCHEDULE_HOURS`, uruchom ponownie **`setupTriggers`**.
+
+---
+
+## Zestawienie właściwości skryptu (Script Properties)
+
+| Właściwość | Wymagana | Kto ustawia | Opis |
+|---|---|---|---|
+| `GEMINI_API_KEY` | Tak | Użytkownik | Klucz API z Google AI Studio. |
+| `WEB_APP_URL` | Zalecana | Użytkownik | Adres wdrożonego Web App (włącza przyciski `🚫` i panel czarnej listy). |
+| `GMAIL_AI_TRIAGE_BLACKLIST_V1` | Auto | Skrypt | Lista JSON zablokowanych adresów i domen. |
+| `GMAIL_AI_TRIAGE_PROCESSED_V2` | Auto | Skrypt | Mapa ostatnio przetworzonych wątków (`threadId → lastMessageId`). |
+| `GMAIL_AI_TRIAGE_WEB_TOKEN` | Auto | Skrypt | Prywatny losowy token bezpieczeństwa dla linków w raporcie. |
 
 ---
 
@@ -124,29 +156,15 @@ Masz 3 równoważne sposoby:
 | `MARK_ARCHIVED_AS_READ` | `false` | Czy oznaczać archiwizowane maile jako przeczytane. |
 | `VIP_SENDERS` | `[]` | Lista adresów/domen wymuszających sekcję **ISTOTNE WIADOMOŚCI**. |
 | `BLACKLIST_SENDERS` | `[]` | Stała czarna lista adresów/domen (np. `'@stomatologiapark.pl'`) pomijanych w triage. |
-| `WEB_APP_URL` | `''` | URL wdrożonej Aplikacji internetowej (można podać tu lub w Script Properties jako `WEB_APP_URL`). |
 
 ---
 
-## Funkcje pomocnicze
+## Rozwiązywanie problemów (Troubleshooting)
 
-* `testDryRun()` — pełna klasyfikacja dzisiejszych nieprzetworzonych maili i podgląd raportu HTML **bez archiwizowania**.
-* `runGmailAiTriage()` — uruchomienie produkcyjne (wywoływane automatycznie przez wyzwalacze).
-* `setupTriggers()` — usuwa wszystkie stare wyzwalacze i tworzy nowe na **9:00** i **15:00**.
-* `removeTriggers()` — wyłącza automat (usuwa wszystkie wyzwalacze).
-* `resetProcessedHistory()` — czyści pamięć ocenionych wątków (do testów).
-
----
-
-## Zrzuty ekranu (Konfiguracja)
-
-### Konfiguracja klucza API w Script Properties
-![Konfiguracja klucza API (1)](assets/api_keys_setup.jpg)
-
-![Konfiguracja klucza API (2)](assets/api_key_setup2.jpg)
-
-### Konfiguracja wyzwalaczy czasowych (9:00 i 15:00)
-![Konfiguracja wyzwalaczy czasowych](assets/triggers_setup.jpg)
+* **Błąd `HTTP 503 service_unavailable` w logach:** chwilowe przeciążenie wybranego modelu Gemini — skrypt automatycznie ponawia próbę i przełącza się na kolejny model z `CONFIG.GEMINI_MODELS`.
+* **Nie przyszedł raport o 9:00 lub 15:00:** sprawdź w **Wykonania (Executions)** w Apps Script — jeśli nie było żadnych nowych nieprzetworzonych maili z dzisiaj, skrypt celowo nie wysyła pustego raportu.
+* **Przycisk `🚫` nie pojawia się w raporcie:** sprawdź, czy dodałeś właściwość `WEB_APP_URL` w **Ustawienia projektu → Właściwości skryptu**.
+* **Chcę przetestować skrypt ponownie na dzisiejszych mailach:** uruchom funkcję **`resetProcessedHistory`**, a następnie **`testDryRun`**.
 
 ---
 
