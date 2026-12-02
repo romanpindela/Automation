@@ -1,33 +1,34 @@
 /**
  * ============================================================================
- * Gmail AI Triage — Automatyczna selekcja, archiwizacja i podsumowanie maili
+ * Gmail AI Triage — Inbox Zero + 3-poziomowy raport tabelaryczny (Gemini API)
  * ============================================================================
  *
  * Opis:
  *   Skrypt Google Apps Script wykorzystujący Google Gemini API (Interactions API)
- *   do codziennej analizy skrzynki odbiorczej Gmail o godz. 6:00, 13:00 i 18:00.
+ *   do automatycznego porządkowania skrzynki Gmail codziennie o godz.
+ *   9:00, 12:00 oraz 16:00 (strefa Europe/Warsaw).
  *
- *   - Rozpoznaje maile ISTOTNE (przedszkole, Aneta, rodzina, bezpośrednia
- *     korespondencja, biznes/współprace, urzędy, banki, zdrowie) i pozostawia
- *     je w Odebranych (Inbox).
- *   - Rozpoznaje czyste POWIADOMIENIA (zakupy Allegro/e-commerce, dostawy,
- *     promocje, newslettery, newsy, zmiany regulaminów), automatycznie je
- *     archiwizuje i oznacza etykietą `AI-Triage/Zarchiwizowane`.
- *   - Wysyła czytelny raport HTML ze zwięzłym opisem oraz bezpośrednim linkiem
- *     do każdego zarchiwizowanego maila (a opcjonalnie także listą istotnych).
+ *   Zasada działania (Inbox Zero):
+ *     1. Analizuje wszystkie nowe wątki z Odebranych i automatycznie je
+ *        archiwizuje (oczyszczając skrzynkę odbiorczą).
+ *     2. Klasyfikuje każdą wiadomość przez Gemini AI do jednej z 3 sekcji:
+ *        - ISTOTNE WIADOMOŚCI (wyraźnie wyróżnione na samej górze raportu)
+ *        - WARTO ZOBACZYĆ (część środkowa)
+ *        - ZARCHIWIZOWANE POZOSTAŁE SPRAWY (część dolna)
+ *     3. Wysyła maksymalnie skondensowany, profesjonalny raport HTML w formie
+ *        czytelnych tabel z 1-2 zdaniowym podsumowaniem oraz małymi przyciskami
+ *        otwierającymi dany mail lub okno nowej wiadomości w nowej karcie.
  *
  * Bezpieczeństwo:
- *   - Klucz GEMINI_API_KEY jest przechowywany wyłącznie w Script Properties
- *     (Ustawienia projektu -> Właściwości skryptu), nigdy w kodzie.
- *   - W przypadku błędu API lub niepewności AI mail ZAWSZE zostaje w Odebranych
- *     (zasada fail-safe — żadna ważna wiadomość nie zginie).
- *   - Maile oznaczone gwiazdką (Starred) oraz od nadawców z listy VIP nigdy
- *     nie są archiwizowane.
- *   - Ustawienie `store: false` w Gemini Interactions API wyłącza zapisywanie
- *     treści maili po stronie serwerów Gemini.
+ *   - Klucz GEMINI_API_KEY przechowywany wyłącznie w Script Properties.
+ *   - `store: false` w Gemini Interactions API (brak zapisu treści maili w Google).
+ *   - Automatyczny retry + fallback modeli przy błędach HTTP 503 / 429:
+ *     gemini-3.8-flash -> gemini-3.5-flash-lite -> gemini-3.1-flash-lite.
+ *   - Fail-safe: w razie całkowitej awarii API wiadomości nie są archiwizowane
+ *     i zostaną ocenione przy kolejnym uruchomieniu.
  *
- * Autor:   Roman Pindela (roman.pindela@gmail.com)
- * Wersja:  1.1.0
+ * Autor:    Roman Pindela (roman.pindela@gmail.com)
+ * Wersja:   2.0.0
  * Licencja: MIT
  */
 
@@ -47,38 +48,39 @@ const CONFIG = {
   RETRY_ATTEMPTS_PER_MODEL: 2,
   RETRY_BASE_DELAY_MS: 2000,
 
-  // Godziny codziennego uruchamiania (strefa Europe/Warsaw)
-  SCHEDULE_HOURS: [6, 13, 18],
+  // Godziny codziennego uruchamiania (strefa Europe/Warsaw): 9:00, 12:00, 16:00
+  SCHEDULE_HOURS: [9, 12, 16],
   TIMEZONE: 'Europe/Warsaw',
 
-  // Adres odbiorcy podsumowania (puste '' = aktualny właściciel konta Gmail)
+  // Adres odbiorcy raportu (puste '' = aktualny właściciel konta Gmail)
   SUMMARY_RECIPIENT: '',
   SUMMARY_SUBJECT_PREFIX: '[Gmail AI Triage]',
 
-  // Czy wysyłać maila z podsumowaniem, gdy nie zarchiwizowano żadnej wiadomości?
+  // Czy wysyłać raport, gdy w danym przebiegu nie było żadnych nowych maili?
   SEND_EMPTY_SUMMARY: false,
 
-  // Czy w mailu z podsumowaniem pokazać też krótką listę istotnych maili zostawionych w Inbox?
-  INCLUDE_IMPORTANT_IN_SUMMARY: true,
+  // Czy pomijać wiadomości oznaczone gwiazdką (Starred) podczas archiwizacji?
+  SKIP_STARRED: true,
 
-  // Czy oznaczać zarchiwizowane powiadomienia jako przeczytane? (false = zachowuje stan)
+  // Czy oznaczać zarchiwizowane wiadomości jako przeczytane? (false = zachowuje stan)
   MARK_ARCHIVED_AS_READ: false,
 
   // Zakres analizy pojedynczego uruchomienia
   SEARCH_DAYS_BACK: 2,          // Ile dni wstecz szukać w Odebranych
-  MAX_THREADS_PER_RUN: 40,      // Maks. liczba wątków na 1 uruchomienie (limit czasu GAS)
-  BATCH_SIZE: 10,               // Ile maili wysyłać w 1 zapytaniu do Gemini (oszczędność tokenów i czasu)
+  MAX_THREADS_PER_RUN: 45,      // Maks. liczba wątków na 1 uruchomienie
+  BATCH_SIZE: 10,               // Ile maili wysyłać w 1 zapytaniu do Gemini
   MAX_BODY_CHARS: 900,          // Ile znaków treści maila przekazywać do oceny AI
 
   // Etykiety Gmail tworzone automatycznie przez skrypt
   LABELS: {
     PARENT: 'AI-Triage',
-    ARCHIVED: 'AI-Triage/Zarchiwizowane',
-    IMPORTANT: 'AI-Triage/Istotne'
+    IMPORTANT: 'AI-Triage/Istotne',
+    WORTH_CHECKING: 'AI-Triage/Warto-zobaczyc',
+    OTHER: 'AI-Triage/Pozostale'
   },
 
-  // Lista VIP — nadawcy (fragment adresu email lub domena), którzy ZAWSZE zostają w Odebranych
-  // (bez konieczności pytania AI, 100% gwarancji)
+  // Lista VIP — nadawcy (fragment adresu email lub domena), którzy ZAWSZE trafiają
+  // do sekcji ISTOTNE WIADOMOŚCI (nawet jeśli AI uznałoby inaczej)
   VIP_SENDERS: [
     // Przykład: 'aneta.pindela@gmail.com',
     // Przykład: 'przedszkole',
@@ -86,7 +88,7 @@ const CONFIG = {
     // Przykład: '@epuap.gov.pl'
   ],
 
-  // Dodatkowe słowa kluczowe w temacie/nadawcy, które AI powinno traktować jako szczególnie ważne
+  // Dodatkowe słowa-wskazówki dla sekcji ISTOTNE WIADOMOŚCI
   IMPORTANT_HINTS: [
     'przedszkole',
     'Aneta',
@@ -106,16 +108,12 @@ const CONFIG = {
     'lekarz',
     'wyniki badań',
     'szkoła'
-  ],
-
-  // Minimalna pewność AI (0.0 - 1.0), aby zarchiwizować wiadomość.
-  // Jeśli AI ma mniejszą pewność, mail dla bezpieczeństwa zostaje w Odebranych.
-  MIN_ARCHIVE_CONFIDENCE: 0.75
+  ]
 };
 
 const PROP_KEYS = {
   GEMINI_API_KEY: 'GEMINI_API_KEY',
-  PROCESSED_MAP: 'GMAIL_AI_TRIAGE_PROCESSED_V1'
+  PROCESSED_MAP: 'GMAIL_AI_TRIAGE_PROCESSED_V2'
 };
 
 // ============================================================================
@@ -123,8 +121,8 @@ const PROP_KEYS = {
 // ============================================================================
 
 /**
- * Główna funkcja uruchamiana przez wyzwalacze czasowe (6:00, 13:00, 18:00).
- * Analizuje nowe maile w Odebranych, archiwizuje powiadomienia i wysyła raport.
+ * Główna funkcja uruchamiana przez wyzwalacze czasowe (9:00, 12:00, 16:00).
+ * Ocenia nowe maile w Odebranych, archiwizuje je i wysyła 3-sekcyjny raport HTML.
  */
 function runGmailAiTriage() {
   executeTriage_({ dryRun: false });
@@ -132,17 +130,16 @@ function runGmailAiTriage() {
 
 /**
  * BEZPIECZNY TRYB TESTOWY (Dry Run):
- * Klasyfikuje maile przez Gemini AI i wysyła podgląd raportu na skrzynkę,
+ * Klasyfikuje maile przez Gemini AI i wysyła podgląd raportu HTML na skrzynkę,
  * ale NIE archiwizuje żadnych wiadomości i NIE zapisuje stanu przetworzenia.
- * Uruchom tę funkcję jako pierwszą, aby zweryfikować działanie skryptu.
  */
 function testDryRun() {
   executeTriage_({ dryRun: true });
 }
 
 /**
- * Konfiguruje 3 codzienne wyzwalacze czasowe: 6:00, 13:00 i 18:00 (Europe/Warsaw).
- * Bezpieczna do ponownego uruchomienia — usuwa stare triggery tej funkcji przed dodaniem nowych.
+ * Konfiguruje 3 codzienne wyzwalacze czasowe: 9:00, 12:00 i 16:00 (Europe/Warsaw).
+ * Bezpieczna do ponownego uruchomienia — usuwa stare triggery przed dodaniem nowych.
  */
 function setupTriggers() {
   const handlerName = 'runGmailAiTriage';
@@ -191,7 +188,7 @@ function removeTriggers() {
 }
 
 /**
- * Czyści pamięć przetworzonych wiadomości (przydatne tylko podczas testów).
+ * Czyści pamięć przetworzonych wiadomości (przydatne podczas testów).
  */
 function resetProcessedHistory() {
   PropertiesService.getScriptProperties().deleteProperty(PROP_KEYS.PROCESSED_MAP);
@@ -199,7 +196,7 @@ function resetProcessedHistory() {
 }
 
 // ============================================================================
-// LOGIKA GŁÓWNA TRIAGE
+// LOGIKA GŁÓWNA TRIAGE (INBOX ZERO + 3 SEKCJE)
 // ============================================================================
 
 /**
@@ -211,7 +208,7 @@ function executeTriage_(options) {
   const startTime = new Date();
   const apiKey = getGeminiApiKey_();
 
-  Logger.log('=== Start Gmail AI Triage (dryRun=%s) ===', dryRun);
+  Logger.log('=== Start Gmail AI Triage v2.0 (dryRun=%s) ===', dryRun);
 
   const labels = dryRun ? null : ensureLabelsExist_();
   const processedMap = loadProcessedMap_();
@@ -222,39 +219,26 @@ function executeTriage_(options) {
   if (candidates.length === 0) {
     if (CONFIG.SEND_EMPTY_SUMMARY || dryRun) {
       sendSummaryEmail_({
-        archivedItems: [],
         importantItems: [],
+        worthCheckingItems: [],
+        otherItems: [],
         dryRun: dryRun,
-        runDate: startTime
+        runDate: startTime,
+        modelUsed: CONFIG.GEMINI_MODELS[0]
       });
     }
     Logger.log('Brak nowych wiadomości do przetworzenia. Koniec.');
     return;
   }
 
-  const archivedItems = [];
   const importantItems = [];
-  const toClassify = [];
-
-  // 1. Szybki filtr lokalny (VIP nigdy nie trafia do archiwizacji)
-  candidates.forEach(function (item) {
-    if (isVipSender_(item.from)) {
-      importantItems.push({
-        item: item,
-        category: 'VIP / Zaufany nadawca',
-        reason: 'Nadawca znajduje się na liście VIP — automatycznie pozostawiony w Odebranych.',
-        confidence: 1.0
-      });
-    } else {
-      toClassify.push(item);
-    }
-  });
-
-  // 2. Klasyfikacja paczkami przez Gemini AI (z retry + fallback modeli przy 503/429)
+  const worthCheckingItems = [];
+  const otherItems = [];
   let lastUsedModel = CONFIG.GEMINI_MODELS[0];
 
-  for (let i = 0; i < toClassify.length; i += CONFIG.BATCH_SIZE) {
-    const batch = toClassify.slice(i, i + CONFIG.BATCH_SIZE);
+  // 1. Klasyfikacja paczkami przez Gemini AI (z retry + fallback modeli przy 503/429)
+  for (let i = 0; i < candidates.length; i += CONFIG.BATCH_SIZE) {
+    const batch = candidates.slice(i, i + CONFIG.BATCH_SIZE);
     const batchResult = classifyBatchWithGemini_(batch, apiKey);
     const decisions = batchResult.decisions || {};
     if (batchResult.modelUsed) {
@@ -262,92 +246,89 @@ function executeTriage_(options) {
     }
 
     batch.forEach(function (item) {
+      const isVip = isVipSender_(item.from);
       const decision = decisions[item.threadId];
 
+      // Fail-safe: jeśli API zawiodło i nie ma decyzji, NIE archiwizuj maila
       if (!decision) {
         importantItems.push({
           item: item,
-          category: 'Nieokreślone (bezpieczne pozostawienie)',
-          reason: 'Brak jednoznacznej decyzji AI (np. chwilowy błąd API) — pozostawiono w Odebranych do ponownej oceny.',
-          confidence: 0,
-          skipProcessedMark: true
+          tier: 'IMPORTANT',
+          category: isVip ? 'VIP' : 'Błąd API (zostaje w Inbox)',
+          summary: 'Chwilowy brak odpowiedzi AI — wiadomość pozostawiona w Odebranych do ponownej oceny.',
+          skipArchive: true
         });
         return;
       }
 
-      const shouldArchive =
-        decision.action === 'ARCHIVE_NOTIFICATION' &&
-        Number(decision.confidence) >= CONFIG.MIN_ARCHIVE_CONFIDENCE;
+      // Nadawcy VIP zawsze wymuszają najwyższą sekcję ISTOTNE WIADOMOŚCI
+      const tier = isVip ? 'IMPORTANT' : normalizeTier_(decision.tier);
+      const entry = {
+        item: item,
+        tier: tier,
+        category: decision.category || defaultCategoryForTier_(tier),
+        summary: decision.summary || item.subject,
+        skipArchive: false
+      };
 
-      if (shouldArchive) {
-        archivedItems.push({
-          item: item,
-          category: decision.category || 'Powiadomienie',
-          reason: decision.summary || 'Automatyczne powiadomienie.',
-          confidence: Number(decision.confidence) || 0
-        });
+      if (tier === 'IMPORTANT') {
+        importantItems.push(entry);
+      } else if (tier === 'WORTH_CHECKING') {
+        worthCheckingItems.push(entry);
       } else {
-        importantItems.push({
-          item: item,
-          category: decision.category || 'Istotne',
-          reason: decision.summary || 'Wiadomość uznana za istotną.',
-          confidence: Number(decision.confidence) || 0
-        });
+        otherItems.push(entry);
       }
     });
   }
 
-  // 3. Zastosowanie akcji w Gmail (tylko poza dryRun)
+  // 2. Archiwizacja WSZYSTKICH poprawnie ocenionych maili + etykiety (poza dryRun)
+  let archivedCount = 0;
   if (!dryRun) {
-    archivedItems.forEach(function (entry) {
+    const allEntries = importantItems.concat(worthCheckingItems, otherItems);
+    allEntries.forEach(function (entry) {
+      if (entry.skipArchive) {
+        return; // Fail-safe przy awarii API
+      }
       try {
         const thread = entry.item.thread;
-        thread.addLabel(labels.archived);
+        if (entry.tier === 'IMPORTANT') {
+          thread.addLabel(labels.important);
+        } else if (entry.tier === 'WORTH_CHECKING') {
+          thread.addLabel(labels.worthChecking);
+        } else {
+          thread.addLabel(labels.other);
+        }
+
         if (CONFIG.MARK_ARCHIVED_AS_READ) {
           thread.markRead();
         }
         thread.moveToArchive();
         processedMap[entry.item.threadId] = entry.item.lastMessageId;
+        archivedCount++;
       } catch (err) {
         Logger.log('Błąd archiwizacji wątku %s: %s', entry.item.threadId, err.message);
-      }
-    });
-
-    importantItems.forEach(function (entry) {
-      if (entry.skipProcessedMark) {
-        return; // Zostaw do ponownej oceny przy kolejnym uruchomieniu
-      }
-      try {
-        entry.item.thread.addLabel(labels.important);
-        processedMap[entry.item.threadId] = entry.item.lastMessageId;
-      } catch (err) {
-        Logger.log('Błąd oznaczania wątku %s: %s', entry.item.threadId, err.message);
       }
     });
 
     saveProcessedMap_(processedMap);
   }
 
-  // 4. Wysłanie maila z podsumowaniem
-  const shouldSendEmail =
-    dryRun ||
-    archivedItems.length > 0 ||
-    (CONFIG.SEND_EMPTY_SUMMARY && importantItems.length > 0);
-
-  if (shouldSendEmail) {
-    sendSummaryEmail_({
-      archivedItems: archivedItems,
-      importantItems: importantItems,
-      dryRun: dryRun,
-      runDate: startTime,
-      modelUsed: lastUsedModel
-    });
-  }
+  // 3. Wysłanie skondensowanego raportu HTML
+  sendSummaryEmail_({
+    importantItems: importantItems,
+    worthCheckingItems: worthCheckingItems,
+    otherItems: otherItems,
+    dryRun: dryRun,
+    runDate: startTime,
+    modelUsed: lastUsedModel
+  });
 
   Logger.log(
-    '=== Koniec Gmail AI Triage: zarchiwizowano=%s, istotne=%s (dryRun=%s) ===',
-    archivedItems.length,
+    '=== Koniec Gmail AI Triage: istotne=%s, warto=%s, pozostale=%s, zarchiwizowano=%s (dryRun=%s) ===',
     importantItems.length,
+    worthCheckingItems.length,
+    otherItems.length,
+    archivedCount,
     dryRun
   );
 }
@@ -357,18 +338,17 @@ function executeTriage_(options) {
 // ============================================================================
 
 /**
- * Pobiera nowe/zaktualizowane wątki z Odebranych (pomijając gwiazdkowane i własne raporty).
+ * Pobiera nowe/zaktualizowane wątki z Odebranych (pomijając własne raporty).
  * @param {Object<string, string>} processedMap
  * @returns {Array<Object>}
  */
 function fetchInboxCandidates_(processedMap) {
-  const query = [
-    'in:inbox',
-    '-is:starred',
-    'newer_than:' + CONFIG.SEARCH_DAYS_BACK + 'd'
-  ].join(' ');
+  const queryParts = ['in:inbox', 'newer_than:' + CONFIG.SEARCH_DAYS_BACK + 'd'];
+  if (CONFIG.SKIP_STARRED) {
+    queryParts.push('-is:starred');
+  }
 
-  const threads = GmailApp.search(query, 0, CONFIG.MAX_THREADS_PER_RUN);
+  const threads = GmailApp.search(queryParts.join(' '), 0, CONFIG.MAX_THREADS_PER_RUN);
   const myEmail = Session.getActiveUser().getEmail().toLowerCase();
   const results = [];
 
@@ -376,7 +356,7 @@ function fetchInboxCandidates_(processedMap) {
     const threadId = thread.getId();
     const subject = thread.getFirstMessageSubject() || '(brak tematu)';
 
-    // Pomijamy własne maile z podsumowaniami tego skryptu
+    // Pomijamy własne maile z raportami tego skryptu
     if (subject.indexOf(CONFIG.SUMMARY_SUBJECT_PREFIX) === 0) {
       return;
     }
@@ -389,18 +369,18 @@ function fetchInboxCandidates_(processedMap) {
     const lastMsg = messages[messages.length - 1];
     const lastMessageId = lastMsg.getId();
 
-    // Jeśli ten wątek był już oceniany i nie pojawiła się w nim żadna nowsza wiadomość -> pomiń
+    // Jeśli wątek był już oceniany i nie ma nowszej wiadomości -> pomiń
     if (processedMap[threadId] === lastMessageId) {
       return;
     }
 
-    const from = lastMsg.getFrom() || '';
+    const fromRaw = lastMsg.getFrom() || '';
+    const senderInfo = parseSender_(fromRaw);
     const to = lastMsg.getTo() || '';
     const cc = lastMsg.getCc() || '';
     const date = lastMsg.getDate();
     const isDirectToMe = to.toLowerCase().indexOf(myEmail) !== -1;
 
-    // Skrócona treść z oczyszczeniem nadmiarowych białych znaków
     const rawBody = lastMsg.getPlainBody() || '';
     const cleanBody = rawBody
       .replace(/\r\n/g, '\n')
@@ -409,21 +389,32 @@ function fetchInboxCandidates_(processedMap) {
       .trim()
       .slice(0, CONFIG.MAX_BODY_CHARS);
 
+    const replySubject = /^re:/i.test(subject) ? subject : 'Re: ' + subject;
+    const composeUrl = senderInfo.email
+      ? 'https://mail.google.com/mail/u/0/?view=cm&fs=1&to=' +
+        encodeURIComponent(senderInfo.email) +
+        '&su=' +
+        encodeURIComponent(replySubject)
+      : 'https://mail.google.com/mail/u/0/?view=cm&fs=1';
+
     results.push({
       thread: thread,
       threadId: threadId,
       lastMessageId: lastMessageId,
       messageCount: messages.length,
       subject: subject,
-      from: from,
+      from: fromRaw,
+      senderName: senderInfo.name,
+      senderEmail: senderInfo.email,
       to: to,
       cc: cc,
       isDirectToMe: isDirectToMe,
       date: date,
-      dateFormatted: Utilities.formatDate(date, CONFIG.TIMEZONE, 'dd.MM.yyyy HH:mm'),
+      dateShort: Utilities.formatDate(date, CONFIG.TIMEZONE, 'dd.MM HH:mm'),
       snippet: cleanBody,
-      // UWAGA: używamy #all/<threadId>, ponieważ po archiwizacji link #inbox/<id> nie działa!
-      gmailUrl: 'https://mail.google.com/mail/u/0/#all/' + threadId
+      // Link #all/<threadId> zawsze otwiera zarchiwizowany wątek w Gmail
+      gmailUrl: 'https://mail.google.com/mail/u/0/#all/' + threadId,
+      composeUrl: composeUrl
     });
   });
 
@@ -431,10 +422,21 @@ function fetchInboxCandidates_(processedMap) {
 }
 
 /**
- * Sprawdza, czy nadawca pasuje do listy VIP_SENDERS.
- * @param {string} fromHeader
- * @returns {boolean}
+ * Wyciąga czytelne imię/nazwę nadawcy oraz czysty adres email z nagłówka From.
  */
+function parseSender_(fromHeader) {
+  const raw = (fromHeader || '').trim();
+  const match = raw.match(/^(.*?)\s*<([^>]+)>$/);
+  if (match) {
+    const name = match[1].replace(/^["']|["']$/g, '').trim();
+    const email = match[2].trim();
+    return { name: name || email, email: email };
+  }
+  const emailMatch = raw.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+  const email = emailMatch ? emailMatch[0] : '';
+  return { name: raw || email || '(nieznany)', email: email };
+}
+
 function isVipSender_(fromHeader) {
   if (!CONFIG.VIP_SENDERS || CONFIG.VIP_SENDERS.length === 0) {
     return false;
@@ -447,15 +449,12 @@ function isVipSender_(fromHeader) {
 }
 
 // ============================================================================
-// INTEGRACJA Z GEMINI API (INTERACTIONS API + STRUCTURED OUTPUT)
+// INTEGRACJA Z GEMINI API (INTERACTIONS API + RETRY + MODEL FALLBACK)
 // ============================================================================
 
 /**
  * Klasyfikuje paczkę wątków email w jednym wywołaniu Gemini API.
- * Zwraca mapę { [threadId]: { action, category, summary, confidence } }.
- * @param {Array<Object>} batch
- * @param {string} apiKey
- * @returns {Object}
+ * Zwraca { decisions: { [threadId]: { tier, category, summary } }, modelUsed: string }.
  */
 function classifyBatchWithGemini_(batch, apiKey) {
   const systemInstruction = buildSystemPrompt_();
@@ -464,18 +463,17 @@ function classifyBatchWithGemini_(batch, apiKey) {
     return {
       thread_id: item.threadId,
       from: item.from,
-      to: item.to,
-      cc: item.cc,
       direct_to_user: item.isDirectToMe,
       messages_in_thread: item.messageCount,
-      date: item.dateFormatted,
+      date: item.dateShort,
       subject: item.subject,
       body_excerpt: item.snippet
     };
   });
 
   const userPrompt =
-    'Sklasyfikuj poniższe wiadomości email i zwróć wynik ściśle według schematu JSON.\n\n' +
+    'Sklasyfikuj poniższe wiadomości email do jednej z 3 sekcji (IMPORTANT, WORTH_CHECKING, OTHER_ARCHIVED) ' +
+    'i napisz bardzo zwięzłe 1-2 zdaniowe podsumowanie po polsku. Zwróć wyłącznie JSON zgodny ze schematem.\n\n' +
     JSON.stringify(payloadEmails, null, 2);
 
   const responseSchema = {
@@ -490,28 +488,24 @@ function classifyBatchWithGemini_(batch, apiKey) {
               type: 'string',
               description: 'Dokładne thread_id z danych wejściowych.'
             },
-            action: {
+            tier: {
               type: 'string',
-              enum: ['KEEP_IMPORTANT', 'ARCHIVE_NOTIFICATION'],
+              enum: ['IMPORTANT', 'WORTH_CHECKING', 'OTHER_ARCHIVED'],
               description:
-                'KEEP_IMPORTANT jeśli mail jest istotny lub wymaga uwagi; ARCHIVE_NOTIFICATION wyłącznie dla czystych powiadomień, promocji, newsów, statusów przesyłek, zakupów Allegro, zmian regulaminów.'
+                'IMPORTANT = istotne sprawy wymagające uwagi/reakcji; WORTH_CHECKING = warto zobaczyć (dostawy, zakupy, ciekawe/przydatne informacje); OTHER_ARCHIVED = pozostałe (promocje, marketing, newsy, regulaminy, social media).'
             },
             category: {
               type: 'string',
               description:
-                'Krótka polska kategoria, np.: Przedszkole/Rodzina, Biznes/Współpraca, Urząd/Bank, Korespondencja prywatna, Zakupy/Allegro, Dostawa/Kurier, Promocja/Marketing, Newsletter/Newsy, Regulamin/Systemowe.'
+                'Bardzo krótka polska etykieta (1-2 słowa), np.: Przedszkole, Rodzina, Biznes, Urząd, Bank, Zdrowie, Dostawa, Zakupy, Newsletter, Promocja, Regulamin, Systemowe.'
             },
             summary: {
               type: 'string',
               description:
-                'Bardzo zwięzłe, 1-zdaniowe podsumowanie treści maila po polsku (maks. 140 znaków).'
-            },
-            confidence: {
-              type: 'number',
-              description: 'Pewność klasyfikacji w przedziale od 0.0 do 1.0.'
+                'Maksymalnie skondensowane podsumowanie w 1-2 krótkich zdaniach po polsku (konkret: o co chodzi i czy trzeba coś zrobić, maks. 180 znaków).'
             }
           },
-          required: ['thread_id', 'action', 'category', 'summary', 'confidence']
+          required: ['thread_id', 'tier', 'category', 'summary']
         }
       }
     },
@@ -586,7 +580,6 @@ function classifyBatchWithGemini_(batch, apiKey) {
 
         const isRetryable = retryableCodes.indexOf(statusCode) !== -1;
         if (!isRetryable) {
-          // Np. 400/401/403 — nie powtarzaj na tym modelu, spróbuj kolejnego tylko przy 404
           if (statusCode === 404) {
             break;
           }
@@ -612,47 +605,56 @@ function classifyBatchWithGemini_(batch, apiKey) {
   return { decisions: {}, modelUsed: models[models.length - 1] };
 }
 
-/**
- * Buduje precyzyjny prompt systemowy dla klasyfikatora emaili.
- * @returns {string}
- */
 function buildSystemPrompt_() {
   return [
-    'Jesteś precyzyjnym asystentem klasyfikującym maile w skrzynce Gmail użytkownika (Roman Pindela).',
-    'Twoim zadaniem jest odróżnienie wiadomości ISTOTNYCH (KEEP_IMPORTANT) od czystych POWIADOMIEŃ (ARCHIVE_NOTIFICATION).',
+    'Jesteś precyzyjnym asystentem triage dla skrzynki Gmail użytkownika (Roman Pindela).',
+    'Wszystkie maile są automatycznie archiwizowane (Inbox Zero), a użytkownik czyta wyłącznie Twój skondensowany raport podzielony na 3 sekcje.',
     '',
-    'ZASADA NACZELNA (BEZPIECZEŃSTWO):',
-    'W razie jakichkolwiek wątpliwości ZAWSZE wybieraj KEEP_IMPORTANT. Lepiej zostawić w Odebranych jedno powiadomienie za dużo niż zarchiwizować ważnego maila.',
+    'Przypisz każdy mail do jednej z 3 sekcji (`tier`):',
     '',
-    'Oznacz jako KEEP_IMPORTANT (zostaw w Odebranych):',
-    '1. Sprawy rodzinne i prywatne: wiadomości od Anety, rodziny, znajomych, sprawy dotyczące dzieci (Adrianna, Maja), przedszkola, szkoły, zajęć dodatkowych.',
-    '2. Bezpośrednia korespondencja od konkretnej osoby (1-na-1), odpowiedzi w aktywnych wątkach, prośby o odpowiedź lub decyzję.',
-    '3. Sprawy biznesowe i zawodowe: oferty współpracy, kontakt od klientów/partnerów, projekty, umowy, faktury B2B wymagające opłacenia lub weryfikacji.',
-    '4. Instytucje, finanse i formalności: urzędy (ePUAP, mObywatel, ZUS, US, podatki), ważne komunikaty z banków (alerty bezpieczeństwa, blokady, umowy, wezwania, ważne zmiany na koncie — NIE ogólny marketing bankowy), ubezpieczenia, sądy, kancelarie, lekarze/przychodnie/wyniki badań/wizyty.',
-    '5. Kody jednorazowe 2FA / alerty logowania / pilne powiadomienia o awariach lub terminach płatności rachunków (prąd, gaz, internet, czynsz, czesne).',
+    '1. `IMPORTANT` (ISTOTNE WIADOMOŚCI — najwyższy priorytet, góra raportu):',
+    '   - Rodzina i prywatne: Aneta, rodzina, dzieci (Adrianna, Maja), przedszkole, szkoła, zajęcia dodatkowe.',
+    '   - Bezpośrednia korespondencja od konkretnej osoby (1-na-1), odpowiedzi w aktywnych wątkach, pytania wymagające decyzji lub odpowiedzi.',
+    '   - Biznes i współprace: oferty współpracy, klienci, projekty, umowy, faktury B2B do opłacenia.',
+    '   - Instytucje i finanse: urzędy (ePUAP, mObywatel, ZUS, US, podatki), ważne komunikaty bankowe (alerty bezpieczeństwa, blokady, umowy — NIE marketing), lekarze/wyniki badań/wizyty, rachunki z terminem płatności, kody 2FA i alerty logowania.',
+    '   - W razie wątpliwości między IMPORTANT a WORTH_CHECKING wybierz IMPORTANT.',
     '',
-    'Oznacz jako ARCHIVE_NOTIFICATION (zarchiwizuj i umieść w podsumowaniu):',
-    '1. Powiadomienia o zakupach e-commerce: Allegro, Amazon, sklepy internetowe (potwierdzenie złożenia zamówienia, podziękowanie za zakup, prośba o ocenę zakupu).',
-    '2. Powiadomienia o przesyłkach i dostawach: InPost, Paczkomat, DPD, DHL, Orlen Paczka, Poczta Polska (statusy nadania, w drodze, dostarczono).',
-    '3. Promocje, rabaty, wyprzedaże, kody zniżkowe, masowy marketing, oferty reklamowe sklepów i banków.',
-    '4. Newslettery, newsy, przeglądy prasy, digesty, powiadomienia z mediów społecznościowych (Facebook, LinkedIn, YouTube, X itp.).',
-    '5. Automatyczne informacje o nowym regulaminie sklepu/serwisu, zmianie polityki prywatności, automatyczne raporty informacyjne niewymagające żadnej akcji.',
+    '2. `WORTH_CHECKING` (WARTO ZOBACZYĆ — środek raportu):',
+    '   - Statusy przesyłek i dostaw (InPost, Paczkomat, DPD, DHL, kurier — np. paczka czeka do odbioru).',
+    '   - Potwierdzenia zakupów i zamówień e-commerce (Allegro, Amazon, sklepy) oraz paragony/faktury zakupowe.',
+    '   - Wartościowe aktualizacje usług, zaproszenia na wydarzenia, ciekawe branżowe newslettery/raporty.',
     '',
-    'Dodatkowe słowa-wskazówki spraw istotnych: ' + CONFIG.IMPORTANT_HINTS.join(', ') + '.',
+    '3. `OTHER_ARCHIVED` (ZARCHIWIZOWANE POZOSTAŁE SPRAWY — dół raportu):',
+    '   - Promocje, rabaty, wyprzedaże, kody zniżkowe, masowy marketing i reklamy.',
+    '   - Ogólne newsy, powiadomienia z social mediów, prośby o ocenę zakupu.',
+    '   - Zmiany regulaminów, polityki prywatności, automatyczne powiadomienia systemowe bez wymaganej akcji.',
+    '',
+    'Zasady pisania pola `summary`:',
+    '- Maksymalnie 1-2 krótkie, konkretne zdania po polsku (bez lania wody i bez powtarzania tematu słowo w słowo).',
+    '- Jeśli wymagana jest akcja lub termin (np. kwota, data, odbiór paczki), podaj ją wprost.',
+    '',
+    'Słowa-wskazówki spraw istotnych: ' + CONFIG.IMPORTANT_HINTS.join(', ') + '.',
     'Zwróć wyłącznie poprawny JSON zgodny ze schematem.'
   ].join('\n');
 }
 
-/**
- * Wydobywa tekst odpowiedzi z obiektu Interaction (Interactions API v1beta).
- * Obsługuje zarówno nowy format `steps` (2026-05-20), jak i fallback `outputs`.
- * @param {Object} data
- * @returns {string}
- */
+function normalizeTier_(tier) {
+  const t = String(tier || '').toUpperCase().trim();
+  if (t === 'IMPORTANT' || t === 'WORTH_CHECKING' || t === 'OTHER_ARCHIVED') {
+    return t;
+  }
+  return 'IMPORTANT';
+}
+
+function defaultCategoryForTier_(tier) {
+  if (tier === 'IMPORTANT') return 'Istotne';
+  if (tier === 'WORTH_CHECKING') return 'Info';
+  return 'Powiadomienie';
+}
+
 function extractTextFromInteractionResponse_(data) {
   if (!data) return '';
 
-  // Format aktualny (Api-Revision: 2026-05-20): steps[] -> type === 'model_output' -> content[]
   if (Array.isArray(data.steps)) {
     const texts = [];
     for (let i = data.steps.length - 1; i >= 0; i--) {
@@ -670,7 +672,6 @@ function extractTextFromInteractionResponse_(data) {
     }
   }
 
-  // Fallback dla starszego kształtu odpowiedzi Interactions API (`outputs`)
   if (Array.isArray(data.outputs)) {
     const outTexts = [];
     data.outputs.forEach(function (item) {
@@ -686,11 +687,6 @@ function extractTextFromInteractionResponse_(data) {
   return '';
 }
 
-/**
- * Usuwa ewentualne bloki ```json ... ``` gdyby model je dodał.
- * @param {string} text
- * @returns {string}
- */
 function stripMarkdownCodeFences_(text) {
   return (text || '')
     .trim()
@@ -700,244 +696,317 @@ function stripMarkdownCodeFences_(text) {
 }
 
 // ============================================================================
-// GENEROWANIE I WYSYŁKA PODSUMOWANIA HTML
+// GENEROWANIE SKONDENSOWANEGO RAPORTU HTML (3 TABELE)
 // ============================================================================
 
-/**
- * Wysyła czytelny raport HTML z linkami do wszystkich zarchiwizowanych powiadomień
- * (oraz opcjonalnie listą istotnych wiadomości zostawionych w Odebranych).
- * @param {{ archivedItems: Array, importantItems: Array, dryRun: boolean, runDate: Date }} params
- */
 function sendSummaryEmail_(params) {
   const recipient = CONFIG.SUMMARY_RECIPIENT || Session.getActiveUser().getEmail();
   const timeStr = Utilities.formatDate(params.runDate, CONFIG.TIMEZONE, 'dd.MM.yyyy HH:mm');
-  const modeTag = params.dryRun ? ' [TRYB TESTOWY — BEZ ARCHIWIZACJI]' : '';
+  const modeTag = params.dryRun ? ' [TEST]' : '';
+
+  const total =
+    params.importantItems.length +
+    params.worthCheckingItems.length +
+    params.otherItems.length;
 
   const subject =
     CONFIG.SUMMARY_SUBJECT_PREFIX +
     modeTag +
-    ' Podsumowanie (' +
+    ' ' +
     timeStr +
-    ') — zarchiwizowano: ' +
-    params.archivedItems.length;
+    ' | Istotne: ' +
+    params.importantItems.length +
+    ' | Warto: ' +
+    params.worthCheckingItems.length +
+    ' | Pozostałe: ' +
+    params.otherItems.length;
 
-  const htmlBody = buildSummaryHtml_(params, timeStr);
-  const plainBody = buildSummaryPlainText_(params, timeStr);
+  const htmlBody = buildSummaryHtml_(params, timeStr, total);
+  const plainBody = buildSummaryPlainText_(params, timeStr, total);
 
   GmailApp.sendEmail(recipient, subject, plainBody, {
     htmlBody: htmlBody,
     name: 'Gmail AI Triage'
   });
 
-  Logger.log('Wysłano podsumowanie do %s (temat: %s)', recipient, subject);
+  Logger.log('Wysłano raport do %s (temat: %s)', recipient, subject);
 }
 
 /**
- * Buduje estetyczną treść HTML podsumowania z bezpośrednimi linkami do maili.
+ * Buduje profesjonalny, maksymalnie skondensowany raport HTML z 3 tabelami.
  */
-function buildSummaryHtml_(params, timeStr) {
-  const archived = params.archivedItems;
-  const important = params.importantItems;
-
+function buildSummaryHtml_(params, timeStr, total) {
   const dryRunBanner = params.dryRun
-    ? '<div style="background:#fff3cd;border:1px solid #ffeeba;color:#856404;padding:12px 16px;border-radius:8px;margin-bottom:16px;font-size:14px;">' +
-      '<strong>TRYB TESTOWY (Dry Run):</strong> Żadna wiadomość nie została jeszcze zarchiwizowana. Poniżej widzisz, jakie decyzje podjęło Gemini AI.' +
+    ? '<div style="background:#fff8e1;border-left:4px solid #f9ab00;color:#664d03;padding:8px 12px;margin-bottom:14px;font-size:12px;border-radius:4px;">' +
+      '<strong>TRYB TESTOWY (Dry Run):</strong> Żadna wiadomość nie została zarchiwizowana. Podgląd podziału na 3 sekcje.' +
       '</div>'
     : '';
 
-  let archivedSection = '';
-  if (archived.length === 0) {
-    archivedSection =
-      '<p style="color:#5f6368;font-size:14px;">Brak nowych powiadomień do archiwizacji w tym przebiegu.</p>';
-  } else {
-    const grouped = groupByCategory_(archived);
-    Object.keys(grouped).forEach(function (category) {
-      archivedSection +=
-        '<h3 style="margin:20px 0 8px 0;font-size:15px;color:#1a73e8;border-bottom:1px solid #e8eaed;padding-bottom:4px;">' +
-        escapeHtml_(category) +
-        ' (' +
-        grouped[category].length +
-        ')</h3>';
+  const sectionImportant = renderSectionTable_({
+    title: 'ISTOTNE WIADOMOŚCI',
+    subtitle: 'Wymagają uwagi lub reakcji',
+    items: params.importantItems,
+    emptyText: 'Brak pilnych / istotnych wiadomości w tym przebiegu.',
+    accentColor: '#c5221f',
+    headerBg: '#fce8e6',
+    headerBorder: '#f6aea9',
+    badgeBg: '#c5221f',
+    badgeText: '#ffffff',
+    rowAltBg: '#fffafa',
+    prominent: true
+  });
 
-      grouped[category].forEach(function (entry) {
-        const it = entry.item;
-        const pct = Math.round((entry.confidence || 0) * 100);
-        archivedSection +=
-          '<div style="background:#f8f9fa;border:1px solid #e8eaed;border-radius:8px;padding:12px 14px;margin-bottom:10px;">' +
-          '<div style="font-size:14px;font-weight:600;margin-bottom:4px;">' +
-          '<a href="' +
-          escapeHtml_(it.gmailUrl) +
-          '" target="_blank" style="color:#1a0dab;text-decoration:none;">' +
-          escapeHtml_(it.subject) +
-          '</a>' +
-          '</div>' +
-          '<div style="font-size:12px;color:#5f6368;margin-bottom:6px;">' +
-          '<strong>Od:</strong> ' +
-          escapeHtml_(it.from) +
-          ' &nbsp;|&nbsp; <strong>Data:</strong> ' +
-          escapeHtml_(it.dateFormatted) +
-          ' &nbsp;|&nbsp; <strong>Pewność AI:</strong> ' +
-          pct +
-          '%' +
-          '</div>' +
-          '<div style="font-size:13px;color:#202124;margin-bottom:8px;">' +
-          escapeHtml_(entry.reason) +
-          '</div>' +
-          '<div>' +
-          '<a href="' +
-          escapeHtml_(it.gmailUrl) +
-          '" target="_blank" style="display:inline-block;background:#1a73e8;color:#ffffff;font-size:12px;padding:5px 10px;border-radius:4px;text-decoration:none;">Otwórz maila w Gmail →</a>' +
-          '</div>' +
-          '</div>';
-      });
-    });
-  }
+  const sectionWorth = renderSectionTable_({
+    title: 'WARTO ZOBACZYĆ',
+    subtitle: 'Dostawy, zakupy, przydatne informacje',
+    items: params.worthCheckingItems,
+    emptyText: 'Brak wiadomości w tej kategorii.',
+    accentColor: '#1967d2',
+    headerBg: '#e8f0fe',
+    headerBorder: '#aecbfa',
+    badgeBg: '#e8f0fe',
+    badgeText: '#174ea6',
+    rowAltBg: '#f8faff',
+    prominent: false
+  });
 
-  let importantSection = '';
-  if (CONFIG.INCLUDE_IMPORTANT_IN_SUMMARY && important.length > 0) {
-    importantSection +=
-      '<hr style="border:none;border-top:1px solid #dadce0;margin:24px 0;">' +
-      '<h2 style="font-size:17px;color:#137333;margin:0 0 10px 0;">Istotne wiadomości (pozostawione w Odebranych: ' +
-      important.length +
-      ')</h2>';
-
-    important.forEach(function (entry) {
-      const it = entry.item;
-      importantSection +=
-        '<div style="background:#e6f4ea;border:1px solid #ceead6;border-radius:8px;padding:10px 14px;margin-bottom:8px;">' +
-        '<div style="font-size:14px;font-weight:600;">' +
-        '<a href="' +
-        escapeHtml_(it.gmailUrl) +
-        '" target="_blank" style="color:#137333;text-decoration:none;">' +
-        escapeHtml_(it.subject) +
-        '</a>' +
-        ' <span style="font-size:11px;font-weight:normal;background:#ffffff;color:#137333;padding:2px 6px;border-radius:4px;margin-left:6px;">' +
-        escapeHtml_(entry.category) +
-        '</span>' +
-        '</div>' +
-        '<div style="font-size:12px;color:#3c4043;margin-top:3px;">' +
-        '<strong>Od:</strong> ' +
-        escapeHtml_(it.from) +
-        ' &nbsp;|&nbsp; ' +
-        escapeHtml_(it.dateFormatted) +
-        '</div>' +
-        '<div style="font-size:13px;color:#202124;margin-top:4px;">' +
-        escapeHtml_(entry.reason) +
-        '</div>' +
-        '</div>';
-    });
-  }
+  const sectionOther = renderSectionTable_({
+    title: 'ZARCHIWIZOWANE POZOSTAŁE SPRAWY',
+    subtitle: 'Promocje, newslettery, regulaminy, powiadomienia',
+    items: params.otherItems,
+    emptyText: 'Brak pozostałych powiadomień.',
+    accentColor: '#5f6368',
+    headerBg: '#f1f3f4',
+    headerBorder: '#dadce0',
+    badgeBg: '#e8eaed',
+    badgeText: '#3c4043',
+    rowAltBg: '#fafafa',
+    prominent: false
+  });
 
   return (
-    '<!DOCTYPE html><html><body style="font-family:Arial,Helvetica,sans-serif;color:#202124;max-width:720px;margin:0 auto;padding:16px;">' +
-    '<div style="background:#1a73e8;color:#ffffff;padding:16px 20px;border-radius:10px;margin-bottom:18px;">' +
-    '<h1 style="margin:0;font-size:20px;">Gmail AI Triage — Podsumowanie</h1>' +
-    '<div style="font-size:13px;opacity:0.92;margin-top:4px;">' +
-    'Przebieg: ' +
+    '<!DOCTYPE html><html><body style="font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Arial,sans-serif;color:#202124;max-width:860px;margin:0 auto;padding:12px;background:#ffffff;">' +
+    // Pasek nagłówkowy
+    '<table width="100%" cellpadding="0" cellspacing="0" style="background:#1f2937;color:#ffffff;border-radius:8px;margin-bottom:14px;">' +
+    '<tr>' +
+    '<td style="padding:12px 16px;">' +
+    '<div style="font-size:16px;font-weight:700;letter-spacing:0.2px;">Gmail AI Triage — Raport Inbox Zero</div>' +
+    '<div style="font-size:12px;color:#d1d5db;margin-top:2px;">' +
     escapeHtml_(timeStr) +
     ' (' +
     escapeHtml_(CONFIG.TIMEZONE) +
-    ') &nbsp;|&nbsp; Zarchiwizowano: <strong>' +
-    archived.length +
-    '</strong> &nbsp;|&nbsp; Istotne w Odebranych: <strong>' +
-    important.length +
-    '</strong>' +
-    '</div>' +
-    '</div>' +
+    ') &nbsp;•&nbsp; Przetworzono: <strong>' +
+    total +
+    '</strong></div>' +
+    '</td>' +
+    '<td align="right" style="padding:12px 16px;white-space:nowrap;">' +
+    '<span style="display:inline-block;background:#d93025;color:#fff;font-size:11px;font-weight:700;padding:4px 8px;border-radius:12px;margin-left:4px;">Istotne: ' +
+    params.importantItems.length +
+    '</span>' +
+    '<span style="display:inline-block;background:#1a73e8;color:#fff;font-size:11px;font-weight:700;padding:4px 8px;border-radius:12px;margin-left:4px;">Warto: ' +
+    params.worthCheckingItems.length +
+    '</span>' +
+    '<span style="display:inline-block;background:#4b5563;color:#fff;font-size:11px;font-weight:700;padding:4px 8px;border-radius:12px;margin-left:4px;">Pozostałe: ' +
+    params.otherItems.length +
+    '</span>' +
+    '</td>' +
+    '</tr>' +
+    '</table>' +
     dryRunBanner +
-    '<h2 style="font-size:17px;color:#202124;margin:0 0 8px 0;">Zarchiwizowane powiadomienia (' +
-    archived.length +
-    ')</h2>' +
-    archivedSection +
-    importantSection +
-    '<div style="margin-top:24px;padding-top:12px;border-top:1px solid #e8eaed;font-size:11px;color:#70757a;">' +
-    'Wygenerowano automatycznie przez <strong>Gmail AI Triage</strong> (Google Apps Script + ' +
-    escapeHtml_(params.modelUsed || (CONFIG.GEMINI_MODELS && CONFIG.GEMINI_MODELS[0]) || 'gemini-3.8-flash') +
-    '). Wszystkie zarchiwizowane wiadomości znajdziesz również pod etykietą <code>' +
-    escapeHtml_(CONFIG.LABELS.ARCHIVED) +
-    '</code>.' +
+    sectionImportant +
+    sectionWorth +
+    sectionOther +
+    // Stopka
+    '<div style="margin-top:16px;padding-top:10px;border-top:1px solid #e8eaed;font-size:11px;color:#70757a;">' +
+    'Gmail AI Triage v2.0 • Model: <code>' +
+    escapeHtml_(params.modelUsed || CONFIG.GEMINI_MODELS[0]) +
+    '</code> • Harmonogram: 09:00, 12:00, 16:00 • Etykiety: <code>' +
+    escapeHtml_(CONFIG.LABELS.PARENT) +
+    '</code>' +
     '</div>' +
     '</body></html>'
   );
 }
 
 /**
+ * Renderuje jedną sekcję raportu jako zwartą, profesjonalną tabelę HTML.
+ */
+function renderSectionTable_(cfg) {
+  const count = cfg.items.length;
+  const wrapperStyle = cfg.prominent
+    ? 'border:2px solid ' + cfg.accentColor + ';border-radius:8px;overflow:hidden;margin-bottom:16px;'
+    : 'border:1px solid ' + cfg.headerBorder + ';border-radius:8px;overflow:hidden;margin-bottom:14px;';
+
+  let html = '<div style="' + wrapperStyle + '">';
+
+  // Nagłówek sekcji
+  html +=
+    '<div style="background:' +
+    cfg.headerBg +
+    ';border-bottom:1px solid ' +
+    cfg.headerBorder +
+    ';padding:8px 12px;">' +
+    '<span style="font-size:' +
+    (cfg.prominent ? '14px' : '13px') +
+    ';font-weight:700;color:' +
+    cfg.accentColor +
+    ';letter-spacing:0.3px;">' +
+    (cfg.prominent ? '★ ' : '') +
+    escapeHtml_(cfg.title) +
+    ' (' +
+    count +
+    ')</span>' +
+    '<span style="font-size:11px;color:#5f6368;margin-left:8px;">— ' +
+    escapeHtml_(cfg.subtitle) +
+    '</span>' +
+    '</div>';
+
+  if (count === 0) {
+    html +=
+      '<div style="padding:10px 12px;font-size:12px;color:#70757a;">' +
+      escapeHtml_(cfg.emptyText) +
+      '</div></div>';
+    return html;
+  }
+
+  // Tabela
+  html +=
+    '<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:12px;line-height:1.35;">' +
+    '<thead>' +
+    '<tr style="background:#f8f9fa;border-bottom:1px solid #e0e0e0;color:#5f6368;font-size:11px;text-transform:uppercase;">' +
+    '<th align="left" style="padding:6px 10px;width:30%;">Nadawca / Temat</th>' +
+    '<th align="left" style="padding:6px 10px;width:54%;">Podsumowanie</th>' +
+    '<th align="right" style="padding:6px 10px;width:16%;white-space:nowrap;">Akcja</th>' +
+    '</tr>' +
+    '</thead><tbody>';
+
+  cfg.items.forEach(function (entry, idx) {
+    const it = entry.item;
+    const bg = idx % 2 === 1 ? cfg.rowAltBg : '#ffffff';
+    const borderBottom = idx < count - 1 ? 'border-bottom:1px solid #eceff1;' : '';
+
+    html +=
+      '<tr style="background:' +
+      bg +
+      ';' +
+      borderBottom +
+      '">' +
+      // Kolumna 1: Nadawca + kategoria + temat
+      '<td valign="top" style="padding:7px 10px;">' +
+      '<div style="font-weight:600;color:#202124;margin-bottom:2px;">' +
+      '<a href="' +
+      escapeHtml_(it.gmailUrl) +
+      '" target="_blank" rel="noopener noreferrer" style="color:#202124;text-decoration:none;">' +
+      escapeHtml_(truncate_(it.subject, 75)) +
+      '</a>' +
+      '</div>' +
+      '<div style="font-size:11px;color:#5f6368;">' +
+      '<span style="display:inline-block;background:' +
+      cfg.badgeBg +
+      ';color:' +
+      cfg.badgeText +
+      ';font-size:10px;font-weight:600;padding:1px 5px;border-radius:3px;margin-right:4px;">' +
+      escapeHtml_(entry.category) +
+      '</span>' +
+      escapeHtml_(truncate_(it.senderName, 34)) +
+      ' · ' +
+      escapeHtml_(it.dateShort) +
+      '</div>' +
+      '</td>' +
+      // Kolumna 2: Podsumowanie 1-2 zdania
+      '<td valign="top" style="padding:7px 10px;color:#3c4043;">' +
+      escapeHtml_(entry.summary) +
+      '</td>' +
+      // Kolumna 3: Małe przyciski (Otwórz w nowej karcie + Odpowiedz w nowym oknie)
+      '<td valign="top" align="right" style="padding:7px 10px;white-space:nowrap;">' +
+      '<a href="' +
+      escapeHtml_(it.gmailUrl) +
+      '" target="_blank" rel="noopener noreferrer" title="Otwórz wątek w nowej karcie" ' +
+      'style="display:inline-block;background:' +
+      cfg.accentColor +
+      ';color:#ffffff;font-size:11px;font-weight:600;padding:4px 8px;border-radius:4px;text-decoration:none;">Otwórz ↗</a>' +
+      ' ' +
+      '<a href="' +
+      escapeHtml_(it.composeUrl) +
+      '" target="_blank" rel="noopener noreferrer" title="Napisz odpowiedź w nowym oknie" ' +
+      'style="display:inline-block;background:#f1f3f4;color:#3c4043;border:1px solid #dadce0;font-size:11px;font-weight:600;padding:3px 6px;border-radius:4px;text-decoration:none;">✉</a>' +
+      '</td>' +
+      '</tr>';
+  });
+
+  html += '</tbody></table></div>';
+  return html;
+}
+
+/**
  * Wersja tekstowa (fallback dla klientów poczty bez HTML).
  */
-function buildSummaryPlainText_(params, timeStr) {
+function buildSummaryPlainText_(params, timeStr, total) {
   const lines = [
-    'Gmail AI Triage — Podsumowanie (' + timeStr + ')',
+    'Gmail AI Triage — Raport Inbox Zero (' + timeStr + ')',
     params.dryRun ? '[TRYB TESTOWY — BEZ ARCHIWIZACJI]' : '',
-    'Zarchiwizowano powiadomień: ' + params.archivedItems.length,
-    'Pozostawiono istotnych w Odebranych: ' + params.importantItems.length,
-    '',
-    '=== ZARCHIWIZOWANE POWIADOMIENIA ==='
+    'Przetworzono: ' +
+      total +
+      ' | Istotne: ' +
+      params.importantItems.length +
+      ' | Warto zobaczyć: ' +
+      params.worthCheckingItems.length +
+      ' | Pozostałe: ' +
+      params.otherItems.length,
+    ''
   ];
 
-  params.archivedItems.forEach(function (entry, idx) {
+  appendPlainSection_(lines, '=== ISTOTNE WIADOMOŚCI ===', params.importantItems);
+  appendPlainSection_(lines, '=== WARTO ZOBACZYĆ ===', params.worthCheckingItems);
+  appendPlainSection_(lines, '=== ZARCHIWIZOWANE POZOSTAŁE SPRAWY ===', params.otherItems);
+
+  return lines.filter(function (l) { return l !== null; }).join('\n');
+}
+
+function appendPlainSection_(lines, heading, items) {
+  lines.push(heading);
+  if (!items || items.length === 0) {
+    lines.push('(brak)', '');
+    return;
+  }
+  items.forEach(function (entry, idx) {
     lines.push(
       (idx + 1) +
         '. [' +
         entry.category +
         '] ' +
         entry.item.subject +
-        ' | Od: ' +
-        entry.item.from +
+        ' (' +
+        entry.item.senderName +
+        ') — ' +
+        entry.summary +
         ' | ' +
-        entry.reason +
-        ' | Link: ' +
         entry.item.gmailUrl
     );
   });
-
-  if (CONFIG.INCLUDE_IMPORTANT_IN_SUMMARY && params.importantItems.length > 0) {
-    lines.push('', '=== ISTOTNE (POZOSTAWIONE W ODEBRANYCH) ===');
-    params.importantItems.forEach(function (entry, idx) {
-      lines.push(
-        (idx + 1) +
-          '. [' +
-          entry.category +
-          '] ' +
-          entry.item.subject +
-          ' | Od: ' +
-          entry.item.from +
-          ' | ' +
-          entry.reason +
-          ' | Link: ' +
-          entry.item.gmailUrl
-      );
-    });
-  }
-
-  return lines.filter(Boolean).join('\n');
+  lines.push('');
 }
 
 // ============================================================================
 // FUNKCJE POMOCNICZE (ETYKIETY, STAN, KLUCZ API, HTML)
 // ============================================================================
 
-/**
- * Pobiera klucz Gemini API z PropertiesService (Script Properties).
- * @returns {string}
- */
 function getGeminiApiKey_() {
   const key = PropertiesService.getScriptProperties().getProperty(PROP_KEYS.GEMINI_API_KEY);
   if (!key || !key.trim()) {
     throw new Error(
-      'Brak klucza GEMINI_API_KEY! Dodaj go w Apps Script: Ustawienia projektu (ikona koła zębatego) -> Właściwości skryptu -> Dodaj właściwość: GEMINI_API_KEY.'
+      'Brak klucza GEMINI_API_KEY! Dodaj go w Apps Script: Ustawienia projektu -> Właściwości skryptu -> GEMINI_API_KEY.'
     );
   }
   return key.trim();
 }
 
-/**
- * Tworzy wymagane etykiety Gmail, jeśli jeszcze nie istnieją.
- */
 function ensureLabelsExist_() {
   getOrCreateLabel_(CONFIG.LABELS.PARENT);
   return {
-    archived: getOrCreateLabel_(CONFIG.LABELS.ARCHIVED),
-    important: getOrCreateLabel_(CONFIG.LABELS.IMPORTANT)
+    important: getOrCreateLabel_(CONFIG.LABELS.IMPORTANT),
+    worthChecking: getOrCreateLabel_(CONFIG.LABELS.WORTH_CHECKING),
+    other: getOrCreateLabel_(CONFIG.LABELS.OTHER)
   };
 }
 
@@ -945,9 +1014,6 @@ function getOrCreateLabel_(name) {
   return GmailApp.getUserLabelByName(name) || GmailApp.createLabel(name);
 }
 
-/**
- * Wczytuje mapę przetworzonych wątków { threadId: lastMessageId }.
- */
 function loadProcessedMap_() {
   try {
     const raw = PropertiesService.getScriptProperties().getProperty(PROP_KEYS.PROCESSED_MAP);
@@ -957,9 +1023,6 @@ function loadProcessedMap_() {
   }
 }
 
-/**
- * Zapisuje mapę przetworzonych wątków (z limitem 400 ostatnich wpisów, by nie przekroczyć limitu Properties).
- */
 function saveProcessedMap_(map) {
   const keys = Object.keys(map);
   const maxEntries = 400;
@@ -978,16 +1041,9 @@ function saveProcessedMap_(map) {
   );
 }
 
-function groupByCategory_(entries) {
-  const grouped = {};
-  entries.forEach(function (entry) {
-    const cat = entry.category || 'Inne powiadomienia';
-    if (!grouped[cat]) {
-      grouped[cat] = [];
-    }
-    grouped[cat].push(entry);
-  });
-  return grouped;
+function truncate_(str, maxLen) {
+  const s = String(str || '');
+  return s.length > maxLen ? s.slice(0, maxLen - 1) + '…' : s;
 }
 
 function escapeHtml_(str) {

@@ -1,39 +1,51 @@
-# Gmail AI Triage — Automatyczna selekcja, archiwizacja i podsumowanie maili (Google Apps Script + Gemini API)
+# Gmail AI Triage — Inbox Zero + 3-poziomowy raport tabelaryczny (Google Apps Script + Gemini API)
 
 [![Google Apps Script](https://img.shields.io/badge/Google%20Apps%20Script-V8-4285F4.svg)](https://developers.google.com/apps-script)
 [![Gemini API](https://img.shields.io/badge/Gemini%20API-gemini--3.8--flash-8E75B2.svg)](https://ai.google.dev/)
-[![Schedule](https://img.shields.io/badge/Harmonogram-06%3A00%20%7C%2013%3A00%20%7C%2018%3A00-brightgreen.svg)](#krok-4-uruchomienie-harmonogramu-600-1300-1800)
+[![Schedule](https://img.shields.io/badge/Harmonogram-09%3A00%20%7C%2012%3A00%20%7C%2016%3A00-brightgreen.svg)](#krok-6-uruchomienie-harmonogramu-900-1200-1600)
 
-Chmurowy automat działający 24/7 (bez konieczności włączonego komputera), który **3 razy dziennie — o 6:00, 13:00 i 18:00 (`Europe/Warsaw`)** — skanuje skrzynkę odbiorczą Gmail, ocenia wiadomości za pomocą **Google Gemini API (`gemini-3.8-flash` / Interactions API)**, archiwizuje czyste powiadomienia i wysyła czytelne podsumowanie HTML z bezpośrednim linkiem do każdego maila.
+Chmurowy automat działający 24/7 (bez konieczności włączonego komputera), który **3 razy dziennie — o 9:00, 12:00 i 16:00 (`Europe/Warsaw`)** — skanuje skrzynkę odbiorczą Gmail, **archiwizuje wszystkie ocenione wiadomości (Inbox Zero)** i wysyła maksymalnie skondensowany, profesjonalny raport HTML w formie 3 czytelnych tabel z 1–2 zdaniowym podsumowaniem oraz przyciskami otwierającymi maila lub okno odpowiedzi w nowej karcie.
 
 ---
 
-## Jak działa klasyfikacja AI?
+## Zasada działania (Inbox Zero + 3 sekcje raportu)
 
-### Pozostawiane w Odebranych (`KEEP_IMPORTANT` → etykieta `AI-Triage/Istotne`)
-* **Rodzina i prywatne:** wiadomości od Anety, rodziny, znajomych, sprawy dzieci (przedszkole, szkoła, zajęcia dodatkowe).
-* **Bezpośrednia korespondencja 1-na-1:** maile od konkretnych osób, odpowiedzi w aktywnych wątkach, prośby o odpowiedź lub decyzję.
-* **Biznes i współprace:** zapytania ofertowe, klienci, partnerzy, projekty, umowy, faktury B2B.
-* **Instytucje i sprawy formalne:** urzędy (ePUAP, mObywatel, ZUS, US, podatki), ważne komunikaty bankowe (alerty bezpieczeństwa, blokady, umowy — bez ogólnego marketingu), lekarze i wyniki badań, ubezpieczenia, terminy rachunków, kody 2FA.
-* **Lista VIP i gwiazdki:** maile oznaczone gwiazdką (`Starred`) oraz nadawcy wpisani w `CONFIG.VIP_SENDERS` są zawsze chronieni bez udziału AI.
+Wszystkie ocenione wiadomości są automatycznie archiwizowane i oznaczane odpowiednią etykietą `AI-Triage/*`, a następnie grupowane w jednym zwartym raporcie tabelarycznym:
 
-### Archiwizowane automatycznie (`ARCHIVE_NOTIFICATION` → etykieta `AI-Triage/Zarchiwizowane`)
-* **Zakupy i e-commerce:** Allegro, Amazon, sklepy internetowe (potwierdzenia zamówienia, podziękowania za zakup, prośby o opinię).
-* **Dostawy i przesyłki:** InPost / Paczkomat, DPD, DHL, Orlen Paczka, Poczta Polska.
+### 1. ★ ISTOTNE WIADOMOŚCI (wyraźnie wyróżnione na początku raportu — etykieta `AI-Triage/Istotne`)
+* **Rodzina i prywatne:** Aneta, rodzina, dzieci (Adrianna, Maja), przedszkole, szkoła, zajęcia dodatkowe.
+* **Bezpośrednia korespondencja 1-na-1:** maile od konkretnych osób, odpowiedzi w aktywnych wątkach, pytania wymagające decyzji lub reakcji.
+* **Biznes i współprace:** oferty współpracy, klienci, partnerzy, projekty, umowy, faktury B2B do opłacenia.
+* **Instytucje i finanse:** urzędy (ePUAP, mObywatel, ZUS, US, podatki), ważne komunikaty bankowe (alerty bezpieczeństwa, blokady, umowy), lekarze i wyniki badań, terminy rachunków, kody 2FA.
+* **Nadawcy z listy `VIP_SENDERS`:** zawsze trafiają do tej sekcji.
+
+### 2. WARTO ZOBACZYĆ (część środkowa — etykieta `AI-Triage/Warto-zobaczyc`)
+* **Dostawy i przesyłki:** InPost / Paczkomat, DPD, DHL, kurierzy (np. paczka gotowa do odbioru).
+* **Zakupy i e-commerce:** potwierdzenia zamówień Allegro, Amazon, sklepów internetowych, paragony/faktury zakupowe.
+* **Przydatne informacje:** aktualizacje usług, zaproszenia na wydarzenia, wartościowe newslettery branżowe.
+
+### 3. ZARCHIWIZOWANE POZOSTAŁE SPRAWY (część dolna — etykieta `AI-Triage/Pozostale`)
 * **Promocje i marketing:** rabaty, wyprzedaże, kody zniżkowe, oferty reklamowe.
-* **Newslettery i newsy:** przeglądy prasy, digesty, powiadomienia z social mediów.
-* **Regulaminy i systemowe:** informacje o zmianie regulaminu sklepu, polityki prywatności, automatyczne raporty niewymagające reakcji.
+* **Szum informacyjny:** ogólne newsy, powiadomienia z mediów społecznościowych, prośby o ocenę zakupu.
+* **Regulaminy i systemowe:** zmiany regulaminów, polityki prywatności, automatyczne powiadomienia niewymagające akcji.
+
+### Kolumny w tabeli raportu
+| Kolumna | Zawartość |
+|---|---|
+| **Nadawca / Temat** | Klikalny temat maila, kolorowy badge kategorii, nazwa nadawcy oraz data/godzina. |
+| **Podsumowanie** | Maksymalnie skondensowane 1–2 zdania po polsku: o co chodzi i czy wymagana jest reakcja/termin. |
+| **Akcja** | Mały przycisk **`Otwórz ↗`** (otwiera zarchiwizowany wątek w nowej karcie: `#all/<threadId>`) oraz przycisk **`✉`** (otwiera nowe okno odpowiedzi w Gmail). |
 
 ---
 
-## Mechanizmy bezpieczeństwa
+## Mechanizmy bezpieczeństwa i niezawodności
 
-1. **Zasada Fail-Safe:** w przypadku błędu API, limitu zapytań albo pewności AI poniżej `75%` (`MIN_ARCHIVE_CONFIDENCE = 0.75`), wiadomość **zawsze zostaje w Odebranych**.
-2. **Bezpieczne linki do zarchiwizowanych maili:** podsumowanie generuje linki w formacie `https://mail.google.com/mail/u/0/#all/<threadId>`, dzięki czemu otwierają one dokładnie zarchiwizowany wątek jednym kliknięciem.
-3. **Prywatność danych:** wywołanie Gemini Interactions API ustawia `store: false` — treść maili nie jest przechowywana po stronie serwerów Gemini.
-4. **Bezpieczne przechowywanie klucza API:** `GEMINI_API_KEY` jest trzymany wyłącznie w **Script Properties** (nigdy w kodzie repozytorium).
-5. **Śledzenie odpowiedzi w wątkach:** skrypt zapamiętuje ID ostatniej wiadomości w wątku (`lastMessageId`). Jeśli w już ocenionym wątku pojawi się nowa odpowiedź, zostanie on ponownie oceniony.
-6. **Tryb testowy (`testDryRun`):** pozwala sprawdzić decyzje AI na żywej skrzynce i obejrzeć raport mailowy **bez archiwizowania ani jednej wiadomości**.
+1. **Automatyczny retry + fallback modeli (HTTP 503 / 429):** w razie przeciążenia `gemini-3.8-flash` skrypt ponawia próbę i automatycznie przełącza się na `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite`.
+2. **Zasada Fail-Safe:** jeśli wszystkie modele API zawiodą, wiadomości **nie są archiwizowane** — zostają w Odebranych do ponownej oceny w kolejnym przebiegu.
+3. **Prywatność danych:** wywołanie Gemini Interactions API ustawia `store: false` — treść maili nie jest przechowywana na serwerach Gemini.
+4. **Bezpieczne przechowywanie klucza API:** `GEMINI_API_KEY` jest trzymany wyłącznie w **Script Properties** (nigdy w kodzie).
+5. **Śledzenie odpowiedzi w wątkach:** zapamiętywane jest `lastMessageId`. Jeśli w zarchiwizowanym wątku pojawi się nowa odpowiedź, trafi on ponownie do raportu.
+6. **Tryb testowy (`testDryRun`):** generuje i wysyła podgląd raportu HTML **bez archiwizowania** jakichkolwiek wiadomości.
 
 ---
 
@@ -46,33 +58,31 @@ Chmurowy automat działający 24/7 (bez konieczności włączonego komputera), k
 ### Krok 2: Utwórz projekt Google Apps Script
 1. Otwórz [script.google.com](https://script.google.com/) na koncie Google, którego skrzynkę chcesz porządkować.
 2. Kliknij **Nowy projekt** i nazwij go np. `Gmail AI Triage`.
-3. Wklej całą zawartość pliku [`Gmail-AI-Triage.js`](Gmail-AI-Triage.js) do pliku `Kod.gs` (zastępując domyślną pustą funkcję).
-4. *(Opcjonalnie)* W **Ustawienia projektu** (ikona koła zębatego) zaznacz **Pokaż plik manifestu „appsscript.json” w edytorze**, a następnie wklej zawartość [`appsscript.json`](appsscript.json).
+3. Wklej całą zawartość pliku [`Gmail-AI-Triage.js`](Gmail-AI-Triage.js) do pliku `Kod.gs`.
+4. *(Opcjonalnie)* W **Ustawienia projektu** włącz `appsscript.json` i wklej zawartość [`appsscript.json`](appsscript.json).
 5. Zapisz projekt (`Ctrl + S`).
 
 ### Krok 3: Zapisz klucz API w Script Properties
 1. W lewym menu Apps Script kliknij **Ustawienia projektu** (ikona koła zębatego).
-2. Przewiń do sekcji **Właściwości skryptu** (Script Properties) i kliknij **Dodaj właściwość skryptu**.
-3. Wpisz:
+2. W sekcji **Właściwości skryptu** (Script Properties) dodaj właściwość:
    * **Właściwość:** `GEMINI_API_KEY`
    * **Wartość:** `<Twój klucz z Google AI Studio>`
-4. Kliknij **Zapisz właściwości skryptu**.
+3. Kliknij **Zapisz właściwości skryptu**.
 
 ### Krok 4: Dostosuj listę VIP (opcjonalnie)
-W pliku `Gmail-AI-Triage.js` w sekcji `CONFIG.VIP_SENDERS` możesz dopisać konkretne adresy e-mail lub domeny (np. adres Anety, adres przedszkola, domeny `@gov.pl`), które mają mieć 100% gwarancję pozostania w Odebranych.
+W `CONFIG.VIP_SENDERS` możesz dopisać konkretne adresy e-mail lub domeny (np. adres Anety, przedszkola, `@gov.pl`), aby zawsze trafiały na górę raportu do sekcji **ISTOTNE WIADOMOŚCI**.
 
 ### Krok 5: Wykonaj bezpieczny test (`testDryRun`)
-1. W edytorze wybierz z górnej listy funkcję **`testDryRun`** i kliknij **Uruchom**.
-2. Przy pierwszym uruchomieniu Google poprosi o autoryzację uprawnień (dostęp do Gmaila i wywołań zewnętrznych API) — kliknij **Sprawdź uprawnienia** → wybierz swoje konto → **Zaawansowane** → **Otwórz: Gmail AI Triage** → **Zezwól**.
-3. Po chwili na Twoją skrzynkę trafi mail `[Gmail AI Triage] [TRYB TESTOWY — BEZ ARCHIWIZACJI]` z podglądem decyzji AI. Żaden mail nie zostanie jeszcze zarchiwizowany.
+1. Wybierz z górnej listy funkcję **`testDryRun`** i kliknij **Uruchom**.
+2. Zatwierdź uprawnienia Google przy pierwszym uruchomieniu.
+3. Sprawdź maila `[Gmail AI Triage] [TEST]` — zobaczysz gotowy układ 3 tabel bez archiwizowania żadnych wiadomości.
 
-### Krok 6: Uruchomienie harmonogramu (6:00, 13:00, 18:00)
-1. Gdy wyniki testu będą satysfakcjonujące, wybierz z górnej listy funkcję **`setupTriggers`** i kliknij **Uruchom**.
-2. Skrypt automatycznie utworzy 3 codzienne wyzwalacze czasowe dla funkcji `runGmailAiTriage`:
-   * **06:00** (`Europe/Warsaw`)
-   * **13:00** (`Europe/Warsaw`)
-   * **18:00** (`Europe/Warsaw`)
-3. Wyzwalacze możesz podejrzeć w lewym menu w zakładce **Reguły** (ikona zegara).
+### Krok 6: Uruchomienie harmonogramu (9:00, 12:00, 16:00)
+1. Wybierz z górnej listy funkcję **`setupTriggers`** i kliknij **Uruchom** (automatycznie usunie stare wyzwalacze i utworzy nowe).
+2. Skrypt ustawi 3 codzienne wyzwalacze dla funkcji `runGmailAiTriage`:
+   * **09:00** (`Europe/Warsaw`)
+   * **12:00** (`Europe/Warsaw`)
+   * **16:00** (`Europe/Warsaw`)
 
 ---
 
@@ -81,21 +91,20 @@ W pliku `Gmail-AI-Triage.js` w sekcji `CONFIG.VIP_SENDERS` możesz dopisać konk
 | Opcja | Domyślna wartość | Opis |
 |---|---|---|
 | `GEMINI_MODELS` | `['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']` | Kolejność modeli Gemini API z automatycznym retry i fallbackiem przy HTTP 503/429. |
-| `SCHEDULE_HOURS` | `[6, 13, 18]` | Godziny codziennych uruchomień (strefa `Europe/Warsaw`). |
-| `INCLUDE_IMPORTANT_IN_SUMMARY` | `true` | Czy w podsumowaniu pokazywać także listę istotnych maili zostawionych w Inbox. |
-| `SEND_EMPTY_SUMMARY` | `false` | Czy wysyłać raport, gdy w danym przebiegu nic nie zarchiwizowano. |
-| `MARK_ARCHIVED_AS_READ` | `false` | Czy oznaczać archiwizowane powiadomienia jako przeczytane. |
-| `MIN_ARCHIVE_CONFIDENCE` | `0.75` | Minimalna pewność AI (0–1) wymagana do zarchiwizowania maila. |
-| `VIP_SENDERS` | `[]` | Lista adresów/domen, które nigdy nie zostaną zarchiwizowane. |
+| `SCHEDULE_HOURS` | `[9, 12, 16]` | Godziny codziennych uruchomień (strefa `Europe/Warsaw`). |
+| `SKIP_STARRED` | `true` | Czy pomijać maile oznaczone gwiazdką podczas archiwizacji. |
+| `SEND_EMPTY_SUMMARY` | `false` | Czy wysyłać raport, gdy w danym przebiegu nie było nowych maili. |
+| `MARK_ARCHIVED_AS_READ` | `false` | Czy oznaczać archiwizowane maile jako przeczytane. |
+| `VIP_SENDERS` | `[]` | Lista adresów/domen wymuszających sekcję **ISTOTNE WIADOMOŚCI**. |
 
 ---
 
 ## Funkcje pomocnicze
 
-* `testDryRun()` — uruchamia pełną klasyfikację i wysyła raport podglądowy **bez archiwizowania**.
-* `runGmailAiTriage()` — pojedyncze uruchomienie produkcyjne (wywoływane automatycznie przez triggery).
-* `setupTriggers()` — tworzy/odświeża wyzwalacze na 6:00, 13:00 i 18:00.
-* `removeTriggers()` — zatrzymuje automat (usuwa wszystkie wyzwalacze).
+* `testDryRun()` — pełna klasyfikacja i podgląd raportu HTML **bez archiwizowania**.
+* `runGmailAiTriage()` — uruchomienie produkcyjne (wywoływane automatycznie przez wyzwalacze).
+* `setupTriggers()` — tworzy/odświeża wyzwalacze na 9:00, 12:00 i 16:00.
+* `removeTriggers()` — wyłącza automat (usuwa wszystkie wyzwalacze).
 * `resetProcessedHistory()` — czyści pamięć ocenionych wątków (do testów).
 
 ---
@@ -107,7 +116,7 @@ W pliku `Gmail-AI-Triage.js` w sekcji `CONFIG.VIP_SENDERS` możesz dopisać konk
 
 ![Konfiguracja klucza API (2)](assets/api_key_setup2.jpg)
 
-### Konfiguracja wyzwalaczy czasowych (6:00, 13:00, 18:00)
+### Konfiguracja wyzwalaczy czasowych (9:00, 12:00, 16:00)
 ![Konfiguracja wyzwalaczy czasowych](assets/triggers_setup.jpg)
 
 ---
@@ -116,5 +125,5 @@ W pliku `Gmail-AI-Triage.js` w sekcji `CONFIG.VIP_SENDERS` możesz dopisać konk
 
 * **Autor:** Roman Pindela (`roman.pindela@gmail.com`)
 * **GitHub:** [@romanpindela](https://github.com/romanpindela)
-* **Wersja:** 1.0.0
+* **Wersja:** 2.0.0
 * **Licencja:** MIT
