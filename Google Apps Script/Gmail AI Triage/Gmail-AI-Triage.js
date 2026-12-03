@@ -49,7 +49,7 @@
  *   - Fail-safe: w razie awarii API wątek NIE dostaje etykiety i zostaje w Odebranych.
  *
  * Autor:    Roman Pindela (roman.pindela@gmail.com)
- * Wersja:   3.6.0
+ * Wersja:   3.7.0
  * Licencja: MIT
  */
 
@@ -150,7 +150,8 @@ const PROP_KEYS = {
   BLACKLIST: 'GMAIL_AI_TRIAGE_BLACKLIST_V1',
   BLACKLIST_SHEET_ID: 'BLACKLIST_SHEET_ID',
   WEB_APP_URL: 'WEB_APP_URL',
-  WEB_APP_TOKEN: 'GMAIL_AI_TRIAGE_WEB_TOKEN'
+  WEB_APP_TOKEN: 'GMAIL_AI_TRIAGE_WEB_TOKEN',
+  LAST_REPORT: 'GMAIL_AI_TRIAGE_LAST_REPORT_V1'
 };
 
 // Definicja widocznych sekcji raportu (kolejność wyświetlania; puste sekcje są ukrywane)
@@ -599,8 +600,11 @@ function executeTriage_(options) {
     return e.section !== 'SILENT_LINKEDIN_POST' && e.section !== 'SILENT_IGNORE' && e.replyFromAi;
   }).length;
 
-  // 5. Wysłanie kompaktowego, tabelarycznego raportu HTML
+  // 5. Zapis migawki raportu dla trybu zbiorczego (checkboxy w Web App) + wysyłka raportu HTML
+  const runId = saveReportSnapshot_(sectionBuckets, startTime);
+
   sendSummaryEmail_({
+    runId: runId,
     sectionBuckets: sectionBuckets,
     counts: counts,
     silentLinkedInCount: silentLinkedInItems.length,
@@ -1396,8 +1400,21 @@ function buildSummaryHtml_(params, timeStr) {
     metaParts.push('Czarna lista: ' + params.skippedBlacklisted);
   }
 
-  // Linki stopki
+  // Linki stopki + przycisk trybu zbiorczego
+  const bulkSelectUrl = webAppUrl
+    ? buildWebAppLink_(webAppUrl, { action: 'bulk', run: params.runId || '', token: webAppToken })
+    : '';
+
   const footerLinks = [];
+  if (bulkSelectUrl) {
+    footerLinks.push(
+      '<a href="' +
+        escapeHtml_(bulkSelectUrl) +
+        '" target="_blank" rel="noopener noreferrer" ' +
+        'style="display:inline-block;background:#edf5fd;color:#1a4d86;border:1px solid #c5ddf6;font-size:11px;font-weight:600;padding:4px 9px;border-radius:5px;text-decoration:none;margin-right:6px;">' +
+        '&#9745; Zaznacz zbiorczo (Inbox / Blokada) ↗</a>'
+    );
+  }
   if (sheetUrl) {
     footerLinks.push(
       '<a href="' +
@@ -1456,6 +1473,13 @@ function buildSummaryHtml_(params, timeStr) {
         c.fyi +
         '</span>'
       : '') +
+    (bulkSelectUrl
+      ? '<div style="margin-top:6px;"><a href="' +
+        escapeHtml_(bulkSelectUrl) +
+        '" target="_blank" rel="noopener noreferrer" ' +
+        'style="display:inline-block;background:#f8fafc;color:#475569;border:1px solid #dbe2ea;font-size:10.5px;font-weight:600;padding:3px 8px;border-radius:4px;text-decoration:none;">' +
+        '&#9745; Zaznacz zbiorczo</a></div>'
+      : '') +
     '</td>' +
     '</tr></table>' +
     '</td></tr>' +
@@ -1467,7 +1491,7 @@ function buildSummaryHtml_(params, timeStr) {
     // Zwarty pasek stopki + legenda ikon
     '<tr><td style="padding:10px 16px 12px 16px;background:#fafbfc;border-top:1px solid #eef1f5;font-size:10.5px;color:#64748b;line-height:1.45;">' +
     '<div><strong>Legenda:</strong> kliknięcie tematu = otwarcie maila &nbsp;·&nbsp; <strong>&#8617;</strong> odpowiedz (sugerowana odpowiedź AI) &nbsp;·&nbsp; <strong>&#10515;</strong> przywróć do Inbox i wyłącz z triage &nbsp;·&nbsp; <strong>&#8856;</strong> zablokuj nadawcę w Google Sheets</div>' +
-    '<div style="margin-top:3px;">Gmail AI Triage v3.6 &nbsp;·&nbsp; Model: <code style="background:#eef2f6;color:#334155;padding:1px 4px;border-radius:3px;font-size:10px;">' +
+    '<div style="margin-top:3px;">Gmail AI Triage v3.7 &nbsp;·&nbsp; Model: <code style="background:#eef2f6;color:#334155;padding:1px 4px;border-radius:3px;font-size:10px;">' +
     escapeHtml_(params.modelUsed || CONFIG.GEMINI_MODELS[0]) +
     '</code> &nbsp;·&nbsp; Zakres od: ' +
     escapeHtml_(params.effectiveStartIso || '') +
@@ -2338,6 +2362,93 @@ function doGet(e) {
   const action = (params.action || 'manage').toLowerCase();
   let noticeHtml = autoConnectNotice;
 
+  // TRYB ZBIORCZY (CHECKBOXY): PRZYWRACANIE KILKU MAILI DO INBOX LUB BLOKOWANIE NADAWCÓW
+  if (action === 'bulk' || action === 'bulk_apply') {
+    const runId = String(params.run || '').trim();
+    const bulkOp = String(params.op || '').toLowerCase();
+    const selectedIds = (e && e.parameters && Array.isArray(e.parameters.tid))
+      ? e.parameters.tid.filter(Boolean)
+      : (params.tid ? [String(params.tid)] : []);
+    const snapshot = loadReportSnapshot_(runId);
+    const doneIds = {};
+
+    if (action === 'bulk_apply') {
+      if (selectedIds.length === 0) {
+        noticeHtml += '<div class="alert alert-info">Nie zaznaczono żadnych wiadomości. Zaznacz co najmniej jedną pozycję na liście.</div>';
+      } else if (bulkOp === 'restore_inbox') {
+        const labels = ensureLabelsExist_();
+        let restored = 0;
+        let failed = 0;
+        selectedIds.forEach(function (tid) {
+          try {
+            const thread = GmailApp.getThreadById(tid);
+            if (thread) {
+              applyExclusiveTriageLabel_(thread, labels.manual);
+              thread.moveToInbox();
+              thread.markUnread();
+              doneIds[tid] = 'restored';
+              restored++;
+            } else {
+              failed++;
+            }
+          } catch (err) {
+            Logger.log('Błąd zbiorczego przywracania wątku %s: %s', tid, err.message);
+            failed++;
+          }
+        });
+        noticeHtml +=
+          '<div class="alert alert-ok">Przywrócono do <strong>Inbox</strong> i wyłączono z triage (<code>' +
+          escapeHtml_(CONFIG.LABELS.MANUAL) +
+          '</code>): <strong>' +
+          restored +
+          '</strong>' +
+          (failed > 0 ? ' (błędy: ' + failed + ')' : '') +
+          '. &nbsp;<a class="link" target="_blank" rel="noopener noreferrer" href="https://mail.google.com/mail/u/0/#inbox"><strong>Otwórz Inbox ↗</strong></a></div>';
+      } else if (bulkOp === 'block_senders') {
+        if (!getBlacklistSheetId_()) {
+          try {
+            ensureBlacklistSheetConnected_({ createIfMissing: true });
+          } catch (err) {
+            Logger.log('Nie udało się utworzyć Arkusza Google w bulk_apply: %s', err.message);
+          }
+        }
+        const itemMap = {};
+        if (snapshot && Array.isArray(snapshot.items)) {
+          snapshot.items.forEach(function (it) {
+            itemMap[it.id] = it;
+          });
+        }
+        const blockedEmails = {};
+        let addedCount = 0;
+        selectedIds.forEach(function (tid) {
+          const it = itemMap[tid];
+          const email = it && it.e ? normalizeBlacklistEntry_(it.e) : '';
+          if (email && !blockedEmails[email]) {
+            const res = addBlacklistEntry_(email, 'Raport (zbiorczo)');
+            blockedEmails[email] = true;
+            if (res.status === 'added' || res.status === 'reactivated') {
+              addedCount++;
+            }
+          }
+          doneIds[tid] = 'blocked';
+        });
+        noticeHtml +=
+          '<div class="alert alert-ok">Dodano do czarnej listy w Google Sheets: <strong>' +
+          addedCount +
+          '</strong> (zaznaczonych unikalnych adresów: ' +
+          Object.keys(blockedEmails).length +
+          ').</div>';
+      }
+    }
+
+    return HtmlService.createHtmlOutput(
+      buildWebAppPage_(
+        'Zaznacz zbiorczo — Gmail AI Triage',
+        renderBulkSelectBody_(webAppUrl, expectedToken, snapshot, runId, noticeHtml, doneIds)
+      )
+    ).setTitle('Gmail AI Triage — Zaznacz zbiorczo');
+  }
+
   // PRZYWRÓCENIE WĄTKU DO INBOX I WYŁĄCZENIE Z OBSŁUGI TRIAGE (ETYKIETA AI-Triage/Recznie)
   if (action === 'restore_inbox') {
     const threadId = String(params.threadId || params.threadid || '').trim();
@@ -2780,4 +2891,165 @@ function buildWebAppLink_(baseUrl, queryParams) {
   });
   const sep = baseUrl.indexOf('?') === -1 ? '?' : '&';
   return pairs.length > 0 ? baseUrl + sep + pairs.join('&') : baseUrl;
+}
+
+// ============================================================================
+// TRYB ZBIORCZY (MIGAWKA RAPORTU + CHECKBOXY W WEB APP)
+// ============================================================================
+
+/**
+ * Zapisuje lekką migawkę pozycji z raportu (CacheService na 6h + zapasowo ScriptProperties < 8500 B),
+ * aby przycisk "Zaznacz zbiorczo" mógł wyświetlić dokładnie te same maile z checkboxami.
+ */
+function saveReportSnapshot_(sectionBuckets, runDate) {
+  const runId = Utilities.formatDate(runDate || new Date(), CONFIG.TIMEZONE, 'yyyyMMddHHmmss');
+  const timeLabel = Utilities.formatDate(runDate || new Date(), CONFIG.TIMEZONE, 'dd.MM.yyyy HH:mm');
+  const items = [];
+
+  REPORT_SECTIONS.forEach(function (sec) {
+    const list = sectionBuckets[sec.key] || [];
+    list.forEach(function (entry) {
+      const it = entry.item;
+      items.push({
+        id: it.threadId,
+        sec: sec.key,
+        s: truncate_(it.subject, 75),
+        n: truncate_(it.senderName, 32),
+        e: it.senderEmail || '',
+        d: it.dateShort || '',
+        u: truncate_(entry.summary, 110)
+      });
+    });
+  });
+
+  const payload = { runId: runId, time: timeLabel, items: items };
+
+  try {
+    CacheService.getScriptCache().put('TRIAGE_RUN_' + runId, JSON.stringify(payload), 21600);
+  } catch (err) {
+    Logger.log('Ostrzeżenie: zapis migawki do CacheService nie powiódł się: %s', err.message);
+  }
+
+  // Zapasowy zapis najnowszego raportu w ScriptProperties (przycinany bezpiecznie < 8500 B)
+  try {
+    let propItems = items.slice();
+    let serialized = JSON.stringify({ runId: runId, time: timeLabel, items: propItems });
+    while (serialized.length > 8400 && propItems.length > 1) {
+      propItems.pop();
+      serialized = JSON.stringify({ runId: runId, time: timeLabel, items: propItems });
+    }
+    if (serialized.length <= 8400) {
+      PropertiesService.getScriptProperties().setProperty(PROP_KEYS.LAST_REPORT, serialized);
+    }
+  } catch (err) {
+    Logger.log('Ostrzeżenie: zapis migawki do ScriptProperties nie powiódł się: %s', err.message);
+  }
+
+  return runId;
+}
+
+function loadReportSnapshot_(runId) {
+  if (runId) {
+    try {
+      const cached = CacheService.getScriptCache().get('TRIAGE_RUN_' + runId);
+      if (cached) {
+        return JSON.parse(cached);
+      }
+    } catch (e) {
+      // fallback do ScriptProperties
+    }
+  }
+
+  try {
+    const raw = PropertiesService.getScriptProperties().getProperty(PROP_KEYS.LAST_REPORT);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function renderBulkSelectBody_(webAppUrl, token, snapshot, runId, noticeHtml, doneIds) {
+  const manageUrl = buildWebAppLink_(webAppUrl, { action: 'manage', token: token });
+
+  if (!snapshot || !Array.isArray(snapshot.items) || snapshot.items.length === 0) {
+    return (
+      noticeHtml +
+      '<div class="card">' +
+      '<div class="eyebrow">Gmail AI Triage · Tryb zbiorczy</div>' +
+      '<h2>Brak zapisanych wiadomości do zaznaczenia</h2>' +
+      '<p class="muted">Migawka tego raportu wygasła lub nie została jeszcze wygenerowana. Otwórz tryb zbiorczy z najnowszego raportu email.</p>' +
+      '<a class="link" target="_top" href="' + escapeHtml_(manageUrl) + '">← Panel czarnej listy</a>' +
+      '</div>'
+    );
+  }
+
+  const bySection = {};
+  snapshot.items.forEach(function (it) {
+    if (!bySection[it.sec]) bySection[it.sec] = [];
+    bySection[it.sec].push(it);
+  });
+
+  let sectionsHtml = '';
+  REPORT_SECTIONS.forEach(function (sec) {
+    const list = bySection[sec.key] || [];
+    if (list.length === 0) return;
+    const pal = SECTION_PALETTES[sec.palette] || SECTION_PALETTES.gray;
+
+    sectionsHtml +=
+      '<div style="border-right:4px solid ' + pal.rightBorder + ';border:1px solid #e6e9ef;border-right:4px solid ' + pal.rightBorder + ';border-radius:6px;overflow:hidden;margin-bottom:12px;background:#fff;">' +
+      '<div style="background:' + pal.headerBg + ';border-bottom:1px solid ' + pal.headerBorder + ';padding:7px 12px;font-size:12.5px;font-weight:700;color:' + pal.titleColor + ';">' +
+      escapeHtml_(sec.title) + ' (' + list.length + ')' +
+      '</div>';
+
+    list.forEach(function (it, idx) {
+      const doneState = doneIds && doneIds[it.id];
+      const badge = doneState === 'restored'
+        ? '<span class="pill pill-on" style="margin-left:6px;">W Inbox</span>'
+        : doneState === 'blocked'
+          ? '<span class="pill pill-off" style="margin-left:6px;">Zablokowano</span>'
+          : '';
+      const borderBottom = idx < list.length - 1 ? 'border-bottom:1px solid #eef2f6;' : '';
+
+      sectionsHtml +=
+        '<label style="display:flex;align-items:flex-start;gap:10px;padding:10px 12px;cursor:pointer;' + borderBottom + (doneState ? 'opacity:0.6;' : '') + '">' +
+        '<input type="checkbox" name="tid" value="' + escapeHtml_(it.id) + '" onchange="updateBulkCount()" style="width:20px;height:20px;margin-top:2px;flex-shrink:0;accent-color:#1a4d86;">' +
+        '<span style="flex:1;min-width:0;">' +
+        '<div style="font-size:13px;font-weight:600;color:#0f172a;line-height:1.35;">' + escapeHtml_(it.s) + badge + '</div>' +
+        '<div style="font-size:11.5px;color:#64748b;margin-top:2px;">' + escapeHtml_(it.n) + ' · ' + escapeHtml_(it.d) + '</div>' +
+        '<div style="font-size:12px;color:#475569;margin-top:3px;line-height:1.35;">' + escapeHtml_(it.u) + '</div>' +
+        '</span>' +
+        '</label>';
+    });
+
+    sectionsHtml += '</div>';
+  });
+
+  return (
+    noticeHtml +
+    '<div class="card" style="padding:14px 16px;margin-bottom:12px;">' +
+    '<div class="eyebrow">Gmail AI Triage · Tryb zbiorczy</div>' +
+    '<h2 style="margin-bottom:4px;">Zaznacz wiadomości z raportu (' + escapeHtml_(snapshot.time || '') + ')</h2>' +
+    '<p class="muted" style="margin:0;">Kliknij dowolny wiersz, aby zaznaczyć checkbox, a następnie wybierz akcję na dolnym pasku.</p>' +
+    '</div>' +
+    '<form method="get" target="_top" action="' + escapeHtml_(webAppUrl) + '">' +
+    '<input type="hidden" name="action" value="bulk_apply">' +
+    '<input type="hidden" name="run" value="' + escapeHtml_(runId || snapshot.runId || '') + '">' +
+    '<input type="hidden" name="token" value="' + escapeHtml_(token) + '">' +
+    sectionsHtml +
+    '<div style="position:sticky;bottom:10px;background:#ffffff;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;box-shadow:0 4px 14px rgba(15,23,42,0.12);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">' +
+    '<span id="bulkCount" style="font-size:12.5px;font-weight:600;color:#334155;">Zaznaczono: 0</span>' +
+    '<div style="display:flex;flex-wrap:wrap;gap:8px;">' +
+    '<button type="submit" name="op" value="restore_inbox" class="btn btn-primary">&#10515; Przywróć zaznaczone do Inbox</button>' +
+    '<button type="submit" name="op" value="block_senders" class="btn btn-outline-danger">&#8856; Zablokuj nadawców</button>' +
+    '</div>' +
+    '</div>' +
+    '</form>' +
+    '<div style="margin-top:14px;display:flex;justify-content:space-between;font-size:12.5px;">' +
+    '<a class="link" target="_top" href="' + escapeHtml_(manageUrl) + '">← Panel czarnej listy</a>' +
+    '<a class="link" target="_blank" rel="noopener noreferrer" href="https://mail.google.com/mail/u/0/#inbox">Otwórz Inbox ↗</a>' +
+    '</div>' +
+    '<script>' +
+    'function updateBulkCount(){var n=document.querySelectorAll("input[name=tid]:checked").length;var el=document.getElementById("bulkCount");if(el)el.textContent="Zaznaczono: "+n;}' +
+    '</script>'
+  );
 }
