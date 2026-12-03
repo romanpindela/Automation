@@ -49,7 +49,7 @@
  *   - Fail-safe: w razie awarii API wątek NIE dostaje etykiety i zostaje w Odebranych.
  *
  * Autor:    Roman Pindela (roman.pindela@gmail.com)
- * Wersja:   3.9.0
+ * Wersja:   4.0.0
  * Licencja: MIT
  */
 
@@ -101,6 +101,12 @@ const CONFIG = {
   // Czy ponownie pokazać wątek z etykietą AI-Triage/*, jeśli pojawiła się w nim NOWA odpowiedź?
   REPROCESS_ON_NEW_REPLY: true,
 
+  // Czy utrzymywać w Inbox tylko 1 aktywny raport [Gmail AI Triage]?
+  // Jeśli poprzedni raport nadal leży w Inbox (niezarchiwizowany), jego nieobsłużone pozycje
+  // zostaną scalone z nowymi w 1 zbiorczy raport, a stary mail raportu zostanie zarchiwizowany.
+  // Jeśli zarchiwizowałeś poprzedni raport -> uznajemy, że jest ogarnięty (bez przenoszenia).
+  ROLLING_ACTIVE_REPORT: true,
+
   // Limity pojedynczego uruchomienia
   MAX_THREADS_PER_RUN: 50,      // Maks. liczba nieobsłużonych wątków do oceny w 1 przebiegu
   MAX_SCAN_THREADS: 250,        // Maks. liczba wątków skanowanych z wyszukiwarki Gmail
@@ -147,6 +153,7 @@ const PROP_KEYS = {
   GEMINI_API_KEY: 'GEMINI_API_KEY',
   PROCESSED_MAP: 'GMAIL_AI_TRIAGE_PROCESSED_V2',
   START_DATE: 'GMAIL_AI_TRIAGE_START_DATE',
+  LAST_RUN_TS: 'GMAIL_AI_TRIAGE_LAST_RUN_TS',
   BLACKLIST: 'GMAIL_AI_TRIAGE_BLACKLIST_V1',
   BLACKLIST_SHEET_ID: 'BLACKLIST_SHEET_ID',
   WEB_APP_URL: 'WEB_APP_URL',
@@ -425,9 +432,10 @@ function executeTriage_(options) {
 
   const labels = dryRun ? null : ensureLabelsExist_();
   const processedMap = loadProcessedMap_();
+  const lastRunTs = Number(PropertiesService.getScriptProperties().getProperty(PROP_KEYS.LAST_RUN_TS)) || 0;
 
   // 1. Pobierz wyłącznie nieobsłużone wątki (bez etykiety AI-Triage/* lub z nową odpowiedzią)
-  const fetchResult = fetchUnprocessedThreads_(processedMap, dateWindow, dryRun);
+  const fetchResult = fetchUnprocessedThreads_(processedMap, dateWindow, dryRun, lastRunTs);
   const candidates = fetchResult.items;
   const skippedBlacklisted = fetchResult.skippedBlacklisted;
 
@@ -442,8 +450,11 @@ function executeTriage_(options) {
   );
 
   if (candidates.length === 0) {
-    if (!dryRun && CONFIG.AUTO_ARCHIVE_ALL_INBOX) {
-      archiveAllInboxThreads_({});
+    if (!dryRun) {
+      if (CONFIG.AUTO_ARCHIVE_ALL_INBOX) {
+        archiveAllInboxThreads_({});
+      }
+      PropertiesService.getScriptProperties().setProperty(PROP_KEYS.LAST_RUN_TS, String(startTime.getTime()));
     }
     if (!CONFIG.SEND_EMPTY_SUMMARY) {
       Logger.log('Brak nowych nieobsłużonych maili od %s — raport nie jest wysyłany. Koniec.', dateWindow.effectiveStartIso);
@@ -569,6 +580,42 @@ function executeTriage_(options) {
     }
   }
 
+  // Policzenie statystyk nowych widocznych sekcji przed ewentualnym scaleniem
+  let counts = countReportGroups_(sectionBuckets);
+
+  // Jeśli wszystkie nowe maile trafiły wyłącznie do cichej archiwizacji -> nie wysyłaj pustego/zduplikowanego raportu
+  if (counts.visibleTotal === 0 && !dryRun && !CONFIG.SEND_EMPTY_SUMMARY) {
+    PropertiesService.getScriptProperties().setProperty(PROP_KEYS.LAST_RUN_TS, String(startTime.getTime()));
+    Logger.log(
+      '=== Koniec Gmail AI Triage v4.0: brak nowych pozycji do raportu (LinkedIn posty=%s, pominięte=%s, czarnaLista=%s, zarchiwizowano=%s) ===',
+      silentLinkedInItems.length,
+      silentIgnoredItems.length,
+      skippedBlacklisted,
+      archivedCount
+    );
+    return;
+  }
+
+  // Rolling raport (1 aktywny [Gmail AI Triage] w Inbox):
+  // Jeśli poprzedni raport nadal leży w Inbox (niezarchiwizowany), scal jego nieobsłużone pozycje z nowymi.
+  let activeOldReportThreads = [];
+  let carriedOverCount = 0;
+  if (!dryRun && CONFIG.ROLLING_ACTIVE_REPORT) {
+    activeOldReportThreads = findActiveTriageInboxThreads_();
+    if (activeOldReportThreads.length > 0) {
+      const newThreadIds = {};
+      allEntries.forEach(function (e) {
+        if (e && e.item && e.item.threadId) {
+          newThreadIds[e.item.threadId] = true;
+        }
+      });
+      carriedOverCount = mergeCarryOverFromActiveReport_(sectionBuckets, newThreadIds, getCombinedBlacklist_());
+      if (carriedOverCount > 0) {
+        Logger.log('Scalono nieobsłużonych pozycji z poprzedniego raportu w Inbox: %s', carriedOverCount);
+      }
+    }
+  }
+
   // Sortowanie w każdej kategorii według daty — najnowsze maile zawsze u góry
   REPORT_SECTIONS.forEach(function (sec) {
     const arr = sectionBuckets[sec.key];
@@ -581,32 +628,20 @@ function executeTriage_(options) {
     }
   });
 
-  // Policzenie statystyk widocznych sekcji
-  const counts = countReportGroups_(sectionBuckets);
-
-  // Jeśli wszystkie maile trafiły wyłącznie do cichej archiwizacji (LinkedIn posty / szum) -> nie wysyłaj pustego raportu
-  if (counts.visibleTotal === 0 && !dryRun && !CONFIG.SEND_EMPTY_SUMMARY) {
-    Logger.log(
-      '=== Koniec Gmail AI Triage v3.2: brak pozycji do raportu (LinkedIn posty=%s, pominięte=%s, czarnaLista=%s, zarchiwizowano=%s) ===',
-      silentLinkedInItems.length,
-      silentIgnoredItems.length,
-      skippedBlacklisted,
-      archivedCount
-    );
-    return;
-  }
+  counts = countReportGroups_(sectionBuckets);
 
   const aiReplyCount = allEntries.filter(function (e) {
     return e.section !== 'SILENT_LINKEDIN_POST' && e.section !== 'SILENT_IGNORE' && e.replyFromAi;
   }).length;
 
-  // 5. Zapis migawki raportu dla trybu zbiorczego (checkboxy w Web App) + wysyłka raportu HTML
+  // 5. Zapis migawki raportu dla trybu zbiorczego + wysyłka 1 zbiorczego raportu HTML
   const runId = saveReportSnapshot_(sectionBuckets, startTime);
 
   sendSummaryEmail_({
     runId: runId,
     sectionBuckets: sectionBuckets,
     counts: counts,
+    carriedOverCount: carriedOverCount,
     silentLinkedInCount: silentLinkedInItems.length,
     silentIgnoredCount: silentIgnoredItems.length,
     skippedBlacklisted: skippedBlacklisted,
@@ -616,19 +651,102 @@ function executeTriage_(options) {
     modelUsed: lastUsedModel
   });
 
+  // 6. Zarchiwizuj poprzednie stare maile raportu [Gmail AI Triage], aby w Inbox został TYLKO 1 najnowszy
+  if (!dryRun) {
+    if (activeOldReportThreads.length > 0) {
+      activeOldReportThreads.forEach(function (oldTh) {
+        try {
+          oldTh.moveToArchive();
+        } catch (err) {
+          Logger.log('Nie udało się zarchiwizować starego raportu %s: %s', oldTh.getId(), err.message);
+        }
+      });
+      Logger.log('Zarchiwizowano poprzednich raportów [Gmail AI Triage] z Inbox: %s', activeOldReportThreads.length);
+    }
+    PropertiesService.getScriptProperties().setProperty(PROP_KEYS.LAST_RUN_TS, String(startTime.getTime()));
+  }
+
   Logger.log(
-    '=== Koniec Gmail AI Triage v3.2: istotne=%s, biezace=%s, doWiad=%s, propozycjeOdpAI=%s/%s, linkedinPosty=%s, pominiete=%s, czarnaLista=%s, zarchiwizowano=%s (dryRun=%s) ===',
+    '=== Koniec Gmail AI Triage v4.0: istotne=%s, biezace=%s, doWiad=%s (przeniesione=%s), propozycjeOdpAI=%s, linkedinPosty=%s, pominiete=%s, czarnaLista=%s, zarchiwizowano=%s (dryRun=%s) ===',
     counts.important,
     counts.current,
     counts.fyi,
+    carriedOverCount,
     aiReplyCount,
-    counts.visibleTotal,
     silentLinkedInItems.length,
     silentIgnoredItems.length,
     skippedBlacklisted,
     archivedCount,
     dryRun
   );
+}
+
+/**
+ * Zwraca aktywne (niezarchiwizowane) produkcyjne wątki raportu [Gmail AI Triage] w Inbox.
+ */
+function findActiveTriageInboxThreads_() {
+  const query = 'in:inbox subject:"' + CONFIG.SUMMARY_SUBJECT_PREFIX + '"';
+  const threads = GmailApp.search(query, 0, 15) || [];
+  return threads.filter(function (th) {
+    const subj = th.getFirstMessageSubject() || '';
+    return subj.indexOf(CONFIG.SUMMARY_SUBJECT_PREFIX) === 0 && subj.indexOf('[TEST]') === -1;
+  });
+}
+
+/**
+ * Scala nieobsłużone pozycje z poprzedniego aktywnego raportu do bieżących sekcji,
+ * pomijając wątki z nową odpowiedzią, przywrócone ręcznie do Inbox (AI-Triage/Recznie)
+ * oraz dodane w międzyczasie na czarną listę.
+ */
+function mergeCarryOverFromActiveReport_(sectionBuckets, newThreadIds, blacklist) {
+  const prev = loadReportSnapshot_('');
+  if (!prev || !Array.isArray(prev.items) || prev.items.length === 0) {
+    return 0;
+  }
+
+  let carried = 0;
+  prev.items.forEach(function (it) {
+    if (!it || !it.id || newThreadIds[it.id]) {
+      return;
+    }
+    if (it.e && isBlacklistedSender_(it.n + ' <' + it.e + '>', it.e, blacklist)) {
+      return;
+    }
+    try {
+      const th = GmailApp.getThreadById(it.id);
+      if (!th || th.isInTrash() || hasManualLabel_(th)) {
+        return; // Usunięty lub przywrócony ręcznie do Inbox -> nie przenoś do kolejnego triage
+      }
+    } catch (e) {
+      return;
+    }
+
+    const secKey = sectionBuckets[it.sec] ? it.sec : 'CURRENT_OTHER';
+    const itemDate = it.ts ? new Date(Number(it.ts)) : new Date(0);
+    sectionBuckets[secKey].push({
+      item: {
+        threadId: it.id,
+        subject: it.s || '(brak tematu)',
+        senderName: it.n || '',
+        senderEmail: it.e || '',
+        replyToEmail: it.rt || it.e || '',
+        date: itemDate,
+        dateShort: it.d || '',
+        isNewReply: Boolean(it.nr),
+        gmailUrl: 'https://mail.google.com/mail/u/0/#all/' + it.id
+      },
+      section: secKey,
+      actionTag: it.t || '',
+      summary: it.u || '',
+      suggestedReply: it.r || '',
+      replyFromAi: Boolean(it.r),
+      carriedOver: true,
+      skipArchive: true
+    });
+    carried++;
+  });
+
+  return carried;
 }
 
 function resolveTriageLabelForSection_(section, labels) {
@@ -743,7 +861,7 @@ function archiveAllInboxThreads_(skipThreadIds) {
  * Pobiera wyłącznie nieobsłużone wątki od daty startu (bez etykiet AI-Triage/*
  * lub z nową odpowiedzią od nadawcy), z pominięciem czarnej listy.
  */
-function fetchUnprocessedThreads_(processedMap, dateWindow, dryRun) {
+function fetchUnprocessedThreads_(processedMap, dateWindow, dryRun, lastRunTs) {
   const query = 'after:' + dateWindow.gmailAfterToken + ' -in:trash -in:spam -in:drafts';
   const myEmail = getOwnerEmail_();
   const blacklist = getCombinedBlacklist_();
@@ -806,9 +924,11 @@ function fetchUnprocessedThreads_(processedMap, dateWindow, dryRun) {
       let isNewReply = false;
 
       if (hasLabel) {
-        const hasNewReply = Boolean(
-          CONFIG.REPROCESS_ON_NEW_REPLY && knownLastId && knownLastId !== lastMessageId
-        );
+        const hasNewReplyByMap = Boolean(knownLastId && knownLastId !== lastMessageId);
+        // Domknięcie dla starych wątków, które wypadły z 200-wpisowej mapy processedMap:
+        // jeśli ostatnia wiadomość przyszła PO poprzednim uruchomieniu, to jest to NOWA odpowiedź.
+        const hasNewReplyByTime = Boolean(!knownLastId && lastRunTs > 0 && msgDate.getTime() > lastRunTs);
+        const hasNewReply = Boolean(CONFIG.REPROCESS_ON_NEW_REPLY && (hasNewReplyByMap || hasNewReplyByTime));
         if (!hasNewReply) {
           if (!dryRun && !knownLastId) {
             processedMap[threadId] = lastMessageId;
@@ -1390,6 +1510,9 @@ function buildSummaryHtml_(params, timeStr) {
     escapeHtml_(timeStr),
     'W raporcie: <strong style="color:#1e293b;">' + c.visibleTotal + '</strong>'
   ];
+  if (params.carriedOverCount > 0) {
+    metaParts.push('Z poprzedniego raportu: ' + params.carriedOverCount);
+  }
   if (params.silentLinkedInCount > 0) {
     metaParts.push('LinkedIn (posty → archiwum): ' + params.silentLinkedInCount);
   }
@@ -1535,7 +1658,7 @@ function buildSummaryHtml_(params, timeStr) {
     '</td></tr>' +
     // Zwarty pasek stopki
     '<tr><td style="padding:10px 18px 12px 18px;background:#fafbfc;border-top:1px solid #eef1f5;font-size:10.5px;color:#64748b;line-height:1.45;">' +
-    '<div>Gmail AI Triage v3.9 &nbsp;·&nbsp; Model: <code style="background:#eef2f6;color:#334155;padding:1px 4px;border-radius:3px;font-size:10px;">' +
+    '<div>Gmail AI Triage v4.0 &nbsp;·&nbsp; Model: <code style="background:#eef2f6;color:#334155;padding:1px 4px;border-radius:3px;font-size:10px;">' +
     escapeHtml_(params.modelUsed || CONFIG.GEMINI_MODELS[0]) +
     '</code> &nbsp;·&nbsp; Zakres od: ' +
     escapeHtml_(params.effectiveStartIso || '') +
@@ -2998,6 +3121,7 @@ function saveReportSnapshot_(sectionBuckets, runDate) {
         e: it.senderEmail || '',
         rt: it.replyToEmail || it.senderEmail || '',
         d: it.dateShort || '',
+        ts: it.date ? it.date.getTime() : 0,
         t: entry.actionTag || '',
         nr: Boolean(it.isNewReply),
         u: truncate_(entry.summary, 150),
@@ -3025,6 +3149,7 @@ function saveReportSnapshot_(sectionBuckets, runDate) {
         e: x.e,
         rt: x.rt,
         d: x.d,
+        ts: x.ts || 0,
         t: x.t,
         nr: x.nr,
         u: truncate_(x.u, 110),
@@ -3043,6 +3168,7 @@ function saveReportSnapshot_(sectionBuckets, runDate) {
           e: x.e,
           rt: x.rt,
           d: x.d,
+          ts: x.ts || 0,
           t: x.t,
           nr: x.nr,
           u: x.u,
