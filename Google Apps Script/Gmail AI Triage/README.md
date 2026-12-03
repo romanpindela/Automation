@@ -1,10 +1,10 @@
-# Gmail AI Triage — Inbox Zero + kompaktowy raport tabelaryczny AI (Google Apps Script + Gemini API)
+# Gmail AI Triage — Inbox Zero + interaktywny panel raportu AI (Google Apps Script + Gemini API)
 
 [![Google Apps Script](https://img.shields.io/badge/Google%20Apps%20Script-V8-4285F4.svg)](https://developers.google.com/apps-script)
 [![Gemini API](https://img.shields.io/badge/Gemini%20API-gemini--3.8--flash-8E75B2.svg)](https://ai.google.dev/)
-[![Schedule](https://img.shields.io/badge/Harmonogram-09%3A00%20%7C%2015%3A00-brightgreen.svg)](#krok-6-uruchomienie-harmonogramu-900-i-1500)
+[![Schedule](https://img.shields.io/badge/Harmonogram-09%3A00%20%7C%2015%3A00-brightgreen.svg)](#krok-6-harmonogram-900-i-1500)
 
-Chmurowy automat działający 24/7, który **2 razy dziennie — o 9:00 i 15:00 (`Europe/Warsaw`)** — porządkuje skrzynkę Gmail (Inbox Zero), analizuje **wyłącznie nieobsłużone dotąd wiadomości** (bez etykiety `AI-Triage/*` oraz wątki z nową odpowiedzią, począwszy od daty startu raportu) i wysyła lekki, zbity, tabelaryczny raport HTML podzielony na sekcje tematyczne, z gotowymi propozycjami odpowiedzi AI i 1-klik blokowaniem adresów prosto w **Arkuszu Google**.
+Chmurowy automat działający 24/7, który **2 razy dziennie — o 9:00 i 15:00 (`Europe/Warsaw`)** — utrzymuje porządek w skrzynce Gmail (**Inbox Zero**), analizuje **wyłącznie nieobsłużone dotąd wiadomości** (oraz nowe odpowiedzi nawet na starych wątkach) i utrzymuje w Odebranych **maksymalnie 1 aktywny mail `[Gmail AI Triage]`** z eleganckim przyciskiem otwierającym interaktywny **panel zarządzania raportem (Web App)** z checkboxami, gotowymi odpowiedziami AI, podglądem na telefonie i 1-klik blokowaniem w **Arkuszu Google**.
 
 ---
 
@@ -14,54 +14,76 @@ Chmurowy automat działający 24/7, który **2 razy dziennie — o 9:00 i 15:00 
 
 ---
 
-## Sekcje raportu i cicha archiwizacja (v3.2)
+## Jak działa wersja 4.1 (Inbox Zero + 1 aktywny raport + Web App)
 
-Puste sekcje są automatycznie ukrywane. Kolor grupy wyznacza wyłącznie **prawa ramka (4 px)** oraz delikatny pasek tytułu:
+1. **Zawsze maksymalnie 1 raport `[Gmail AI Triage]` w Inbox (`ROLLING_ACTIVE_REPORT: true`):**
+   * E-mail zawiera zwięzłe podsumowanie liczbowe sekcji oraz jeden przycisk **`Otwórz raport i zarządzaj wiadomościami →`**.
+   * Jeśli poprzedni raport nadal leży w Inbox (niezarchiwizowany), kolejna tura **scala** jego nieobsłużone pozycje z nowymi mailami, wysyła **1 zbiorczy raport** (najnowsze u góry w każdej sekcji) i **automatycznie archiwizuje stary mail raportu**.
+   * Jeśli zarchiwizowałeś poprzedni raport → wszystkie jego pozycje uznawane są za ogarnięte i kolejny raport zawiera wyłącznie nowe wiadomości.
+   * Jeśli nie przyszły żadne nowe widoczne maile → duplikat nie jest wysyłany.
+2. **W skrzynce Inbox zostają wyłącznie:**
+   * maks. 1 najnowszy mail `[Gmail AI Triage]`,
+   * maile przywrócone przez Ciebie do ręcznej obsługi (`AI-Triage/Recznie`).
 
-### Grupa ISTOTNE — prawa ramka **jasno niebieska** (`AI-Triage/Istotne`)
+---
+
+## Sekcje raportu i cicha archiwizacja
+
+Puste sekcje są ukrywane. W każdej kategorii maile są sortowane **od najnowszych u góry**. Kolor grupy wyznacza **prawa ramka (4 px)** oraz pasek tytułu:
+
+### 1. Grupa ISTOTNE — prawa ramka **jasno niebieska** (`AI-Triage/Istotne`)
 * **Istotne / Ada i Maja** — przedszkole, szkoła, nauka, e-Dziennik, zajęcia dodatkowe, zebrania i wszystkie sprawy dotyczące Ady i Mai.
 * **Istotne / Elektrimont Sp. z o.o.** — maile dotyczące `@elektrimont.pl` oraz korespondencja służbowa Elektrimont.
 * **Istotne / Finanse** — rozliczenia, ZUS, podatki, dane do wpłat, rachunki i faktury do opłacenia, ważne komunikaty bankowe.
 * **Istotne / LinkedIn — wiadomości** — wyłącznie bezpośrednie wiadomości prywatne (DM / InMail) na LinkedIn.
 * **Istotne / Pozostałe** — inne realnie ważne i bezpośrednie sprawy wymagające uwagi lub decyzji.
 
-### Grupa BIEŻĄCE — prawa ramka **jasno beżowa** (`AI-Triage/Sprawy-biezace`)
+### 2. Grupa BIEŻĄCE — prawa ramka **jasno beżowa** (`AI-Triage/Sprawy-biezace`)
 * **Bieżące / Kalendarz** — powiadomienia, zaproszenia i przypomnienia z kalendarza.
-* **Bieżące / Zakupy** — informacje ze sklepów internetowych (Allegro, Amazon, Temu, AliExpress i inne): potwierdzenia zamówień, płatności, faktury/paragony/rachunki zakupowe, zwroty i reklamacje.
-* **Bieżące / Kurier** — informacje o przesyłkach i dostawach: InPost / Paczkomat, DPD, GLS, DHL, Allegro One / Allegro One Box, Orlen Paczka, Poczta Polska, statusy „w drodze”, kody odbioru, awiza.
-* **Bieżące / Pozostałe** — inne użyteczne bieżące informacje (np. rezerwacje, bilety).
+* **Bieżące / Kurier** — **wyłącznie** przesyłki wymagające uwagi **dzisiaj**: wydane do doręczenia dzisiaj („w doręczeniu”, okno godzinowe, kontakt kuriera), dzisiejsze próby doręczenia/awizo oraz paczki dostarczone i czekające dzisiaj w punkcie odbioru / Paczkomacie (z kodem odbioru).
 
-### Grupa DO WIADOMOŚCI — prawa ramka **bardzo jasno szara** (`AI-Triage/Do-wiadomosci`)
-* **Do wiadomości** — wyłącznie zmiany polityk, regulaminów lub cenników, na które naprawdę warto rzucić okiem.
+### 3. Grupa DO WIADOMOŚCI — prawa ramka **bardzo jasno szara** (`AI-Triage/Do-wiadomosci`)
+* **Do wiadomości / Zakupy** — sklepy internetowe (Allegro, Amazon, Temu, AliExpress i inne): zamówienia, płatności, faktury/paragony, zwroty, reklamacje oraz **wszystkie pozostałe statusy dostaw** (nadanie, przekazanie kurierowi, „w drodze / sortownia”, dostawy w kolejnych dniach, potwierdzenia odbioru).
+* **Do wiadomości / Regulaminy i zmiany** — wyłącznie istotne zmiany polityk, regulaminów lub cenników warte uwagi.
+* **Do wiadomości / Pozostałe** — inne użyteczne sprawy informacyjne (np. rezerwacje, bilety, aktualizacje usług).
 
 ### Cicha archiwizacja (niewidoczne w raporcie)
-* **Powiadomienia LinkedIn o postach / artykułach / feedzie:** automatycznie archiwizowane z dodaną etykietą **`LinkedIn`** (+ `AI-Triage/Pominiete`), nie zaśmiecają raportu.
-* **Pozostały szum (promocje, marketing, reklamy, nieistotne regulaminy):** automatycznie archiwizowane z etykietą `AI-Triage/Pominiete` i **niepokazywane w raporcie**.
+* **Powiadomienia LinkedIn o postach / artykułach / feedzie:** automatycznie archiwizowane z etykietą **`LinkedIn`** (+ `AI-Triage/Pominiete`).
+* **Pozostały szum (promocje, marketing, reklamy, drobne regulaminy):** automatycznie archiwizowane z etykietą `AI-Triage/Pominiete`.
 
-### Kolumny i interakcje w tabeli raportu
-| Element | Działanie |
+---
+
+## Interaktywny panel raportu (Web App — telefon i komputer)
+
+Po kliknięciu **`Otwórz raport i zarządzaj wiadomościami →`** otwiera się strona zarządzania raportem:
+
+| Funkcja | Działanie |
 |---|---|
-| **Nadawca** | Nazwa nadawcy + krótka data/godzina (`dd.MM HH:mm`). |
-| **Temat** | Kliknięcie tytułu przechodzi bezpośrednio do wiadomości w Gmailu (przy nowej odpowiedzi pokazuje mikro-etykietę `Nowa odp.`). |
-| **Podsumowanie** | Opcjonalny konkret w mikro-tagu (np. `do 14:00`, `420 zł`, `kod 482910`) + 1 krótkie zdanie podsumowania. |
-| **`↗`** | Otwiera wiadomość w nowym oknie / karcie. |
-| **`↩`** | Otwiera nowe okno odpowiedzi w Gmailu **z gotową zaproponowaną odpowiedzią AI** (podświetlone na niebiesko, gdy AI przygotowało odpowiedź). |
-| **`⊘`** | 1 kliknięciem **automatycznie dodaje adres nadawcy do czarnej listy w Arkuszu Google** (na stronie potwierdzenia możesz 1 klikiem rozszerzyć blokadę na całą domenę albo cofnąć). |
+| **Checkbox przy każdym mailu** | Zaznaczanie pojedynczych wiadomości (na telefonie działa kliknięcie w cały wiersz). |
+| **Checkbox w nagłówku sekcji** | 1 kliknięciem zaznacza/odznacza **wszystkie maile z danej kategorii** (np. `☐ Istotne / Finanse`). |
+| **`Zaznacz wszystko` / `Odznacz`** | Zaznaczenie lub odznaczenie całej listy raportu. |
+| **Kliknięcie w temat** | **Komputer:** otwiera wątek bezpośrednio w Gmail Web (`#all/<id>`). **Telefon:** otwiera szybki, wbudowany podgląd wątku (`action=view`) z pełną treścią, załącznikami i ramką odpowiedzi AI. |
+| **`↩ Odpowiedz`** | Indywidualny przycisk przy każdym mailu z **gotową sugerowaną odpowiedzią AI**: na **telefonie** otwiera bezpośrednio zainstalowaną aplikację Gmail (`mailto:`), na **komputerze** okno pisania w Gmail Web. |
+| **`✕ Nie obsługuj`** *(dolny pasek)* | Natychmiast wyrzuca zaznaczone maile z bieżącego i wszystkich kolejnych raportów (etykieta `AI-Triage/Wykluczone`, zostają w archiwum). |
+| **`⤓ Przywróć zaznaczone do Inbox`** *(dolny pasek)* | Przenosi zaznaczone maile do **Inbox** jako nieprzeczytane i nadaje etykietę `AI-Triage/Recznie` (trwale wyłączone z triage i auto-archiwizacji). |
+| **`⊘ Zablokuj nadawców`** *(dolny pasek)* | Zbiorczo dodaje adresy zaznaczonych nadawców do czarnej listy w **Arkuszu Google**. |
 
 ---
 
-## Zasada startu i wykrywania nieobsłużonych wiadomości
+## Niezawodność i mechanizmy bezpieczeństwa
 
-1. **Start bez zaległości (`START_DATE`):** przy pierwszym produkcyjnym uruchomieniu skrypt automatycznie zapisuje dzisiejszą datę (`GMAIL_AI_TRIAGE_START_DATE`), więc na start **nie wyłapuje wczorajszych i wcześniejszych nieoznaczonych maili**, a od kolejnego dnia wyłapuje także nieobsłużone maile z poprzedniego wieczora (do `MAX_LOOKBACK_DAYS: 7`).
-2. **Etykiety `AI-Triage/*` + nowe odpowiedzi:** skrypt pomija wątki posiadające którąkolwiek etykietę `AI-Triage` / `AI-Triage/*`. Jeśli jednak w już oznaczonym wątku przyjdzie **nowa odpowiedź od nadawcy**, wątek ponownie pojawia się w raporcie (`Nowa odp.`), a jego etykieta priorytetu jest automatycznie aktualizowana.
+1. **Start bez zaległości (`START_DATE`):** przy pierwszym uruchomieniu produkcyjnym zapisuje dzisiejszą datę (`GMAIL_AI_TRIAGE_START_DATE`), a od kolejnego dnia wyłapuje również nieobsłużone maile z poprzedniego wieczora (do `MAX_LOOKBACK_DAYS: 7`).
+2. **100% wykrywanie nowych odpowiedzi (`processedMap` + `LAST_RUN_TS`):** nawet jeśli bardzo stary wątek wypadł z mapy `processedMap` (przycinanej bezpiecznie poniżej limitu 9 KB `PropertiesService`), nowa odpowiedź nowsza niż `GMAIL_AI_TRIAGE_LAST_RUN_TS` i tak trafi do raportu z odznaką `Nowa odp.`.
+3. **Retry + fallback modeli Gemini:** przy błędach `HTTP 503 / 429` automatycznie przełącza `gemini-3.8-flash` → `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite`.
+4. **Bezpieczne kodowanie UTF-8 / emoji:** 4-bajtowe emoji w tematach (np. z Google Calendar) konwertowane są na encje HTML (`&#...;`), więc nie zamieniają się w ``.
+5. **Prywatność:** `store: false` w Gemini Interactions API oraz przechowywanie `GEMINI_API_KEY` wyłącznie w Script Properties.
 
 ---
 
-## Hybrydowa czarna lista (Arkusz Google + 1-klik `⊘` z raportu)
+## Hybrydowa czarna lista (Arkusz Google + Web App)
 
-* **Arkusz Google (`Gmail AI Triage — Czarna lista`):** tabela `Wpis (adres lub domena) | Typ | Aktywny (checkbox) | Źródło | Data dodania / Notatka`. Każda zmiana ręczna w arkuszu działa od razu przy kolejnym uruchomieniu.
-* **Przycisk `⊘` w raporcie (Web App):** natychmiast dopisuje adres nadawcy do Arkusza Google.
-* **Panel Web App:** pełna lista zsynchronizowana z Arkuszem Google (+ Dodaj, Włącz/Wyłącz, Usuń, link Otwórz Arkusz ↗).
+* **Arkusz Google (`Gmail AI Triage — Czarna lista`):** tabela `Wpis (adres lub domena) | Typ | Aktywny (checkbox) | Źródło | Data dodania / Notatka` — obsługuje konkretne adresy (`jan@firma.pl`) oraz całe domeny (`@stomatologiapark.pl`).
+* **Panel Web App:** pełne zarządzanie (+ Dodaj, Włącz/Wyłącz, Usuń, link Otwórz Arkusz ↗), dostępne bezpośrednio dla właściciela konta.
 
 ---
 
@@ -84,17 +106,17 @@ Puste sekcje są automatycznie ukrywane. Kolor grupy wyznacza wyłącznie **praw
 
 ![Konfiguracja klucza API (2)](assets/api_key_setup2.jpg)
 
-### Krok 4: Połącz Arkusz Google + Web App (przyciski `⊘`)
+### Krok 4: Połącz Arkusz Google + Web App
 1. **Arkusz Google:** w edytorze wybierz funkcję **`setupBlacklistSheet`** i kliknij **Uruchom** (zatwierdź uprawnienia do Google Sheets). Skrypt utworzy arkusz, zapisze `BLACKLIST_SHEET_ID` i wypisze link w Dzienniku wykonania.
-2. **Web App:** kliknij **Wdróż → Nowe wdrożenie** (lub przy aktualizacji: **Zarządzaj wdrożeniami → Edytuj → Nowa wersja → Wdróż**), typ **Aplikacja internetowa**, *Wykonaj jako: Ja*, *Kto ma dostęp: Tylko ja* (lub *Każdy* przy wielu kontach Google w przeglądarce — dostęp chroni losowy token).
-3. **Kliknij raz wygenerowany link `/exec`** — panel sam automatycznie zapisze swój adres jako `WEB_APP_URL` (możesz go też wpisać ręcznie w *Właściwości skryptu → `WEB_APP_URL`* albo uruchomić `setWebAppUrl('https://script.google.com/macros/s/.../exec')`).
+2. **Web App:** kliknij **Wdróż → Nowe wdrożenie** (przy każdej kolejnej aktualizacji kodu: **Wdróż → Zarządzaj wdrożeniami → ikona ołówka → Wersja: Nowa wersja → Wdróż**), typ **Aplikacja internetowa**, *Wykonaj jako: Ja*, *Kto ma dostęp: Tylko ja* (lub *Każdy* przy wielu kontach Google w przeglądarce — dostęp chroni losowy token).
+3. **Kliknij raz wygenerowany link `/exec`** — panel sam automatycznie zapisze swój adres jako `WEB_APP_URL` (możesz go też ustawić przez `setWebAppUrl('https://script.google.com/macros/s/.../exec')`).
 
 ### Krok 5: Diagnostyka i test (`checkSetup` → `testDryRun`)
 1. Uruchom **`checkSetup`** — sprawdź w logu, że wszystkie komponenty mają status `[OK]`.
 2. Uruchom **`testDryRun`** — otrzymasz podgląd raportu `[TEST]` bez archiwizacji i bez etykietowania.
 
 ### Krok 6: Harmonogram (9:00 i 15:00)
-1. Uruchom **`setupTriggers`** — ustawi codzienne wyzwalacze o **09:00** i **15:00** (`Europe/Warsaw`).
+1. Uruchom **`setupTriggers`** — usunie stare wyzwalacze i ustawi codzienne uruchomienia o **09:00** i **15:00** (`Europe/Warsaw`).
 
 ![Konfiguracja wyzwalaczy czasowych](assets/triggers_setup.jpg)
 
@@ -104,5 +126,5 @@ Puste sekcje są automatycznie ukrywane. Kolor grupy wyznacza wyłącznie **praw
 
 * **Autor:** Roman Pindela (`roman.pindela@gmail.com`)
 * **GitHub:** [@romanpindela](https://github.com/romanpindela)
-* **Wersja:** 3.2.0
+* **Wersja:** 4.1.0
 * **Licencja:** MIT
