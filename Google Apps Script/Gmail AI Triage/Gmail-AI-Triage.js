@@ -1464,7 +1464,7 @@ function buildSummaryHtml_(params, timeStr) {
     '</td></tr>' +
     // Zwarty pasek stopki + legenda ikon
     '<tr><td style="padding:10px 16px 12px 16px;background:#fafbfc;border-top:1px solid #eef1f5;font-size:10.5px;color:#64748b;line-height:1.45;">' +
-    '<div><strong>Legenda:</strong> kliknięcie tematu = otwarcie maila &nbsp;·&nbsp; <strong>↩</strong> odpowiedz (sugerowana odpowiedź AI) &nbsp;·&nbsp; <strong>📥</strong> przywróć do Inbox i wyłącz z triage &nbsp;·&nbsp; <strong>⊘</strong> zablokuj nadawcę w Google Sheets</div>' +
+    '<div><strong>Legenda:</strong> kliknięcie tematu = otwarcie maila &nbsp;·&nbsp; <strong>&#8617;</strong> odpowiedz (sugerowana odpowiedź AI) &nbsp;·&nbsp; <strong>&#128229;</strong> przywróć do Inbox i wyłącz z triage &nbsp;·&nbsp; <strong>&#8856;</strong> zablokuj nadawcę w Google Sheets</div>' +
     '<div style="margin-top:3px;">Gmail AI Triage v3.5 &nbsp;·&nbsp; Model: <code style="background:#eef2f6;color:#334155;padding:1px 4px;border-radius:3px;font-size:10px;">' +
     escapeHtml_(params.modelUsed || CONFIG.GEMINI_MODELS[0]) +
     '</code> &nbsp;·&nbsp; Zakres od: ' +
@@ -1638,7 +1638,7 @@ function renderCompactSectionTable_(cfg) {
       escapeHtml_(restoreTitle) +
       '" style="' +
       actionLinkBase +
-      'color:#64748b;font-size:14px;">📥</a>' +
+      'color:#64748b;font-size:14px;">&#128229;</a>' +
       '</td></tr>' +
       '<tr><td align="center" valign="middle">' +
       '<a href="' +
