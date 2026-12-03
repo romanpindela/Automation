@@ -49,7 +49,7 @@
  *   - Fail-safe: w razie awarii API wątek NIE dostaje etykiety i zostaje w Odebranych.
  *
  * Autor:    Roman Pindela (roman.pindela@gmail.com)
- * Wersja:   3.7.0
+ * Wersja:   3.8.0
  * Licencja: MIT
  */
 
@@ -1446,17 +1446,69 @@ function buildSummaryHtml_(params, timeStr) {
     (footerLinks.length > 0 ? '<div style="margin-top:8px;">' + footerLinks.join('') + '</div>' : '') +
     webAppMissingNotice;
 
+  // Zwarty podgląd liczbowy aktywnych sekcji (bez pełnej listy maili)
+  const activeSectionChips = [];
+  REPORT_SECTIONS.forEach(function (sec) {
+    const cnt = (params.sectionBuckets[sec.key] || []).length;
+    if (cnt === 0) return;
+    const pal = SECTION_PALETTES[sec.palette] || SECTION_PALETTES.gray;
+    activeSectionChips.push(
+      '<span style="display:inline-block;background:' +
+        pal.headerBg +
+        ';color:' +
+        pal.titleColor +
+        ';border-right:3px solid ' +
+        pal.rightBorder +
+        ';font-size:11px;font-weight:600;padding:4px 9px;margin:0 6px 6px 0;border-radius:4px;">' +
+        escapeHtml_(sec.title) +
+        ': <strong>' +
+        cnt +
+        '</strong></span>'
+    );
+  });
+
+  const mainActionCardHtml = bulkSelectUrl
+    ? '<div style="padding:22px 18px;text-align:center;">' +
+      '<div style="font-size:13px;color:#475569;margin-bottom:14px;line-height:1.5;">' +
+      'Przygotowano <strong>' +
+      c.visibleTotal +
+      '</strong> wiadomości do przeglądu (Istotne: <strong>' +
+      c.important +
+      '</strong>, Bieżące: <strong>' +
+      c.current +
+      '</strong>, Do wiadomości: <strong>' +
+      c.fyi +
+      '</strong>).' +
+      '</div>' +
+      (activeSectionChips.length > 0
+        ? '<div style="margin-bottom:18px;text-align:center;">' + activeSectionChips.join('') + '</div>'
+        : '') +
+      '<a href="' +
+      escapeHtml_(bulkSelectUrl) +
+      '" target="_blank" rel="noopener noreferrer" ' +
+      'style="display:inline-block;background:#1a4d86;color:#ffffff;font-size:14px;font-weight:600;padding:12px 26px;border-radius:7px;text-decoration:none;letter-spacing:0.1px;">' +
+      'Otwórz raport i zarządzaj wiadomościami &#8594;</a>' +
+      '<div style="font-size:11px;color:#94a3b8;margin-top:10px;">' +
+      'Na stronie raportu możesz zaznaczyć wybrane maile (przywrócić do Inbox / zablokować) oraz wysłać gotową odpowiedź AI.' +
+      '</div>' +
+      '</div>'
+    : '<div style="padding:16px;">' +
+      '<div style="background:#fdf8eb;border-right:3px solid #d4a74b;color:#6e531f;padding:10px 12px;font-size:12px;border-radius:4px;">' +
+      '<strong>Brak skonfigurowanego WEB_APP_URL.</strong> Wdróż skrypt jako Aplikacja internetowa (<code>/exec</code>) i otwórz go raz lub zapisz w Script Properties jako <code>WEB_APP_URL</code>, aby aktywować stronę raportu.' +
+      '</div>' +
+      '</div>';
+
   return (
     '<!DOCTYPE html><html lang="pl"><head><meta charset="utf-8"></head>' +
     '<body style="margin:0;padding:0;background:#f7f8fa;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#1e293b;">' +
-    '<table width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f7f8fa;padding:12px 8px;">' +
+    '<table width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f7f8fa;padding:16px 8px;">' +
     '<tr><td align="center">' +
-    '<table width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:920px;background:#ffffff;border:1px solid #e6e9ef;border-radius:6px;overflow:hidden;">' +
+    '<table width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:620px;background:#ffffff;border:1px solid #e6e9ef;border-radius:8px;overflow:hidden;">' +
     // Zwarty nagłówek raportu
-    '<tr><td style="padding:12px 16px;border-bottom:1px solid #eaedf2;background:#ffffff;">' +
+    '<tr><td style="padding:14px 18px;border-bottom:1px solid #eaedf2;background:#ffffff;">' +
     '<table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>' +
     '<td valign="middle">' +
-    '<div style="font-size:15px;font-weight:700;color:#0f172a;letter-spacing:-0.1px;">Gmail AI Triage</div>' +
+    '<div style="font-size:16px;font-weight:700;color:#0f172a;letter-spacing:-0.1px;">Gmail AI Triage</div>' +
     '<div style="font-size:11px;color:#64748b;margin-top:2px;">' +
     metaParts.join(' &nbsp;·&nbsp; ') +
     '</div>' +
@@ -1473,25 +1525,17 @@ function buildSummaryHtml_(params, timeStr) {
         c.fyi +
         '</span>'
       : '') +
-    (bulkSelectUrl
-      ? '<div style="margin-top:6px;"><a href="' +
-        escapeHtml_(bulkSelectUrl) +
-        '" target="_blank" rel="noopener noreferrer" ' +
-        'style="display:inline-block;background:#f8fafc;color:#475569;border:1px solid #dbe2ea;font-size:10.5px;font-weight:600;padding:3px 8px;border-radius:4px;text-decoration:none;">' +
-        '&#9745; Zaznacz zbiorczo</a></div>'
-      : '') +
     '</td>' +
     '</tr></table>' +
     '</td></tr>' +
-    // Zbita treść tabelaryczna (sekcje)
-    '<tr><td style="padding:12px 14px 6px 14px;background:#ffffff;">' +
+    // Główna karta z eleganckim przyciskiem do strony zarządzania
+    '<tr><td style="padding:10px 14px 6px 14px;background:#ffffff;">' +
     dryRunBanner +
-    sectionsHtml +
+    mainActionCardHtml +
     '</td></tr>' +
-    // Zwarty pasek stopki + legenda ikon
-    '<tr><td style="padding:10px 16px 12px 16px;background:#fafbfc;border-top:1px solid #eef1f5;font-size:10.5px;color:#64748b;line-height:1.45;">' +
-    '<div><strong>Legenda:</strong> kliknięcie tematu = otwarcie maila &nbsp;·&nbsp; <strong>&#8617;</strong> odpowiedz (sugerowana odpowiedź AI) &nbsp;·&nbsp; <strong>&#10515;</strong> przywróć do Inbox i wyłącz z triage &nbsp;·&nbsp; <strong>&#8856;</strong> zablokuj nadawcę w Google Sheets</div>' +
-    '<div style="margin-top:3px;">Gmail AI Triage v3.7 &nbsp;·&nbsp; Model: <code style="background:#eef2f6;color:#334155;padding:1px 4px;border-radius:3px;font-size:10px;">' +
+    // Zwarty pasek stopki
+    '<tr><td style="padding:10px 18px 12px 18px;background:#fafbfc;border-top:1px solid #eef1f5;font-size:10.5px;color:#64748b;line-height:1.45;">' +
+    '<div>Gmail AI Triage v3.8 &nbsp;·&nbsp; Model: <code style="background:#eef2f6;color:#334155;padding:1px 4px;border-radius:3px;font-size:10px;">' +
     escapeHtml_(params.modelUsed || CONFIG.GEMINI_MODELS[0]) +
     '</code> &nbsp;·&nbsp; Zakres od: ' +
     escapeHtml_(params.effectiveStartIso || '') +
@@ -2913,11 +2957,15 @@ function saveReportSnapshot_(sectionBuckets, runDate) {
       items.push({
         id: it.threadId,
         sec: sec.key,
-        s: truncate_(it.subject, 75),
-        n: truncate_(it.senderName, 32),
+        s: truncate_(it.subject, 90),
+        n: truncate_(it.senderName, 36),
         e: it.senderEmail || '',
+        rt: it.replyToEmail || it.senderEmail || '',
         d: it.dateShort || '',
-        u: truncate_(entry.summary, 110)
+        t: entry.actionTag || '',
+        nr: Boolean(it.isNewReply),
+        u: truncate_(entry.summary, 150),
+        r: entry.suggestedReply || ''
       });
     });
   });
@@ -2930,10 +2978,43 @@ function saveReportSnapshot_(sectionBuckets, runDate) {
     Logger.log('Ostrzeżenie: zapis migawki do CacheService nie powiódł się: %s', err.message);
   }
 
-  // Zapasowy zapis najnowszego raportu w ScriptProperties (przycinany bezpiecznie < 8500 B)
+  // Zapasowy zapis najnowszego raportu w ScriptProperties (przycinany bezpiecznie < 8400 B)
   try {
-    let propItems = items.slice();
+    let propItems = items.map(function (x) {
+      return {
+        id: x.id,
+        sec: x.sec,
+        s: truncate_(x.s, 72),
+        n: truncate_(x.n, 30),
+        e: x.e,
+        rt: x.rt,
+        d: x.d,
+        t: x.t,
+        nr: x.nr,
+        u: truncate_(x.u, 110),
+        r: truncate_(x.r, 220)
+      };
+    });
     let serialized = JSON.stringify({ runId: runId, time: timeLabel, items: propItems });
+    if (serialized.length > 8400) {
+      // Jeśli nadal > 8400 B, skróć propozycje odpowiedzi w zapasowej kopii ScriptProperties
+      propItems = propItems.map(function (x) {
+        return {
+          id: x.id,
+          sec: x.sec,
+          s: x.s,
+          n: x.n,
+          e: x.e,
+          rt: x.rt,
+          d: x.d,
+          t: x.t,
+          nr: x.nr,
+          u: x.u,
+          r: ''
+        };
+      });
+      serialized = JSON.stringify({ runId: runId, time: timeLabel, items: propItems });
+    }
     while (serialized.length > 8400 && propItems.length > 1) {
       propItems.pop();
       serialized = JSON.stringify({ runId: runId, time: timeLabel, items: propItems });
@@ -2996,29 +3077,68 @@ function renderBulkSelectBody_(webAppUrl, token, snapshot, runId, noticeHtml, do
     const pal = SECTION_PALETTES[sec.palette] || SECTION_PALETTES.gray;
 
     sectionsHtml +=
-      '<div style="border-right:4px solid ' + pal.rightBorder + ';border:1px solid #e6e9ef;border-right:4px solid ' + pal.rightBorder + ';border-radius:6px;overflow:hidden;margin-bottom:12px;background:#fff;">' +
+      '<div style="border:1px solid #e6e9ef;border-right:4px solid ' + pal.rightBorder + ';border-radius:6px;overflow:hidden;margin-bottom:12px;background:#fff;">' +
       '<div style="background:' + pal.headerBg + ';border-bottom:1px solid ' + pal.headerBorder + ';padding:7px 12px;font-size:12.5px;font-weight:700;color:' + pal.titleColor + ';">' +
       escapeHtml_(sec.title) + ' (' + list.length + ')' +
       '</div>';
 
     list.forEach(function (it, idx) {
       const doneState = doneIds && doneIds[it.id];
-      const badge = doneState === 'restored'
+      const doneBadge = doneState === 'restored'
         ? '<span class="pill pill-on" style="margin-left:6px;">W Inbox</span>'
         : doneState === 'blocked'
           ? '<span class="pill pill-off" style="margin-left:6px;">Zablokowano</span>'
           : '';
+      const newReplyBadge = it.nr
+        ? '<span style="display:inline-block;background:' + pal.headerBg + ';color:' + pal.titleColor + ';font-size:9.5px;font-weight:700;padding:1px 5px;border-radius:3px;margin-right:5px;">Nowa odp.</span>'
+        : '';
+      const tagBadge = it.t
+        ? ' &nbsp;·&nbsp; <span style="display:inline-block;background:' + pal.tagBg + ';color:' + pal.tagColor + ';font-size:10px;font-weight:600;padding:1px 5px;border-radius:3px;">' + escapeHtml_(it.t) + '</span>'
+        : '';
+      const gmailUrl = 'https://mail.google.com/mail/u/0/#all/' + it.id;
+      const replyUrl = buildComposeReplyUrl_(
+        { subject: it.s, senderEmail: it.e, replyToEmail: it.rt || it.e },
+        it.r || ''
+      );
+      const replyTitle = it.r
+        ? 'Otwórz odpowiedź z gotową propozycją AI: ' + truncate_(it.r.replace(/\n/g, ' '), 120)
+        : 'Otwórz okno odpowiedzi w Gmail';
       const borderBottom = idx < list.length - 1 ? 'border-bottom:1px solid #eef2f6;' : '';
 
       sectionsHtml +=
-        '<label style="display:flex;align-items:flex-start;gap:10px;padding:10px 12px;cursor:pointer;' + borderBottom + (doneState ? 'opacity:0.6;' : '') + '">' +
+        '<div style="display:flex;align-items:stretch;' + borderBottom + (doneState ? 'opacity:0.6;' : '') + '">' +
+        // Lewa część: checkbox + klikalny obszar zaznaczania
+        '<label style="display:flex;align-items:flex-start;gap:10px;padding:10px 10px 10px 12px;flex:1;min-width:0;cursor:pointer;">' +
         '<input type="checkbox" name="tid" value="' + escapeHtml_(it.id) + '" onchange="updateBulkCount()" style="width:20px;height:20px;margin-top:2px;flex-shrink:0;accent-color:#1a4d86;">' +
         '<span style="flex:1;min-width:0;">' +
-        '<div style="font-size:13px;font-weight:600;color:#0f172a;line-height:1.35;">' + escapeHtml_(it.s) + badge + '</div>' +
-        '<div style="font-size:11.5px;color:#64748b;margin-top:2px;">' + escapeHtml_(it.n) + ' · ' + escapeHtml_(it.d) + '</div>' +
-        '<div style="font-size:12px;color:#475569;margin-top:3px;line-height:1.35;">' + escapeHtml_(it.u) + '</div>' +
+        '<div style="font-size:13px;font-weight:600;color:#0f172a;line-height:1.35;">' +
+        newReplyBadge +
+        '<a href="' + escapeHtml_(gmailUrl) + '" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation();" style="color:#0f172a;text-decoration:none;">' +
+        escapeHtml_(it.s) +
+        '</a>' +
+        doneBadge +
+        '</div>' +
+        '<div style="font-size:11.5px;color:#64748b;margin-top:2px;">' +
+        escapeHtml_(it.n) +
+        (it.e && it.n.toLowerCase().indexOf(it.e.toLowerCase()) === -1
+          ? ' <span style="color:#94a3b8;">&lt;' + escapeHtml_(it.e) + '&gt;</span>'
+          : '') +
+        ' · ' +
+        escapeHtml_(it.d) +
+        tagBadge +
+        '</div>' +
+        '<div style="font-size:12px;color:#475569;margin-top:3px;line-height:1.38;">' +
+        escapeHtml_(it.u) +
+        '</div>' +
         '</span>' +
-        '</label>';
+        '</label>' +
+        // Prawa część: indywidualny przycisk sugerowanej odpowiedzi AI
+        '<div style="display:flex;align-items:center;padding:8px 10px 8px 6px;border-left:1px solid #eef2f6;background:#fcfdff;">' +
+        '<a href="' + escapeHtml_(replyUrl) + '" target="_blank" rel="noopener noreferrer" title="' + escapeHtml_(replyTitle) + '" ' +
+        'style="display:inline-block;padding:8px 10px;border-radius:5px;border:1px solid ' + (it.r ? '#c5ddf6' : '#dde3ea') + ';background:' + (it.r ? '#edf5fd' : '#ffffff') + ';color:' + (it.r ? '#1a4d86' : '#475569') + ';font-size:12px;font-weight:600;text-decoration:none;white-space:nowrap;">' +
+        '&#8617; Odpowiedz</a>' +
+        '</div>' +
+        '</div>';
     });
 
     sectionsHtml += '</div>';
@@ -3027,9 +3147,17 @@ function renderBulkSelectBody_(webAppUrl, token, snapshot, runId, noticeHtml, do
   return (
     noticeHtml +
     '<div class="card" style="padding:14px 16px;margin-bottom:12px;">' +
-    '<div class="eyebrow">Gmail AI Triage · Tryb zbiorczy</div>' +
-    '<h2 style="margin-bottom:4px;">Zaznacz wiadomości z raportu (' + escapeHtml_(snapshot.time || '') + ')</h2>' +
-    '<p class="muted" style="margin:0;">Kliknij dowolny wiersz, aby zaznaczyć checkbox, a następnie wybierz akcję na dolnym pasku.</p>' +
+    '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">' +
+    '<div>' +
+    '<div class="eyebrow">Gmail AI Triage · Panel raportu</div>' +
+    '<h2 style="margin-bottom:3px;">Wiadomości z raportu (' + escapeHtml_(snapshot.time || '') + ')</h2>' +
+    '<p class="muted" style="margin:0;">Zaznacz maile do zbiorczego przywrócenia do Inbox / blokady lub kliknij <strong>&#8617; Odpowiedz</strong>, aby otworzyć gotową odpowiedź AI.</p>' +
+    '</div>' +
+    '<div style="display:flex;gap:6px;">' +
+    '<button type="button" onclick="toggleAllBulk(true)" class="btn btn-sm btn-ghost">Zaznacz wszystko</button>' +
+    '<button type="button" onclick="toggleAllBulk(false)" class="btn btn-sm btn-ghost">Odznacz</button>' +
+    '</div>' +
+    '</div>' +
     '</div>' +
     '<form method="get" target="_top" action="' + escapeHtml_(webAppUrl) + '">' +
     '<input type="hidden" name="action" value="bulk_apply">' +
@@ -3050,6 +3178,7 @@ function renderBulkSelectBody_(webAppUrl, token, snapshot, runId, noticeHtml, do
     '</div>' +
     '<script>' +
     'function updateBulkCount(){var n=document.querySelectorAll("input[name=tid]:checked").length;var el=document.getElementById("bulkCount");if(el)el.textContent="Zaznaczono: "+n;}' +
+    'function toggleAllBulk(checked){var boxes=document.querySelectorAll("input[name=tid]");for(var i=0;i<boxes.length;i++){boxes[i].checked=checked;}updateBulkCount();}' +
     '</script>'
   );
 }
