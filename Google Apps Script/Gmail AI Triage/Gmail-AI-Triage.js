@@ -1802,17 +1802,27 @@ function shiftIsoDateByDays_(isoDate, deltaDays) {
 }
 
 function truncate_(str, maxLen) {
-  const s = String(str || '');
-  return s.length > maxLen ? s.slice(0, maxLen - 1) + '…' : s;
+  const chars = Array.from(String(str || ''));
+  return chars.length > maxLen ? chars.slice(0, maxLen - 1).join('') + '…' : chars.join('');
 }
 
+/**
+ * Escapuje HTML i zamienia wszystkie 4-bajtowe znaki Unicode / emoji (pary surogatowe
+ * U+10000..U+10FFFF) na bezpieczne encje numeryczne `&#...;`, aby GmailApp.sendEmail
+ * nigdy nie zamieniał emoji w tematach (np. z Google Calendar) na znaki "".
+ */
 function escapeHtml_(str) {
   return String(str || '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+    .replace(/'/g, '&#39;')
+    .replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, function (pair) {
+      const cp = ((pair.charCodeAt(0) - 0xD800) << 10) + (pair.charCodeAt(1) - 0xDC00) + 0x10000;
+      return '&#' + cp + ';';
+    })
+    .replace(/[\uD800-\uDFFF]/g, '');
 }
 
 // ============================================================================
