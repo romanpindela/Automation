@@ -49,7 +49,7 @@
  *   - Fail-safe: w razie awarii API wątek NIE dostaje etykiety i zostaje w Odebranych.
  *
  * Autor:    Roman Pindela (roman.pindela@gmail.com)
- * Wersja:   3.2.0
+ * Wersja:   3.3.0
  * Licencja: MIT
  */
 
@@ -754,6 +754,15 @@ function fetchUnprocessedThreads_(processedMap, dateWindow, dryRun) {
         continue;
       }
 
+      // Szybki filtr daty po ostatniej wiadomości wątku PRZED pobraniem wszystkich wiadomości
+      const threadLastDate = thread.getLastMessageDate();
+      if (threadLastDate) {
+        const threadDateIso = Utilities.formatDate(threadLastDate, CONFIG.TIMEZONE, 'yyyy-MM-dd');
+        if (threadDateIso < dateWindow.effectiveStartIso) {
+          continue;
+        }
+      }
+
       const messages = thread.getMessages();
       if (!messages || messages.length === 0) {
         continue;
@@ -1428,8 +1437,8 @@ function buildSummaryHtml_(params, timeStr) {
     '</td></tr>' +
     // Zwarty pasek stopki + legenda ikon
     '<tr><td style="padding:10px 16px 12px 16px;background:#fafbfc;border-top:1px solid #eef1f5;font-size:10.5px;color:#64748b;line-height:1.45;">' +
-    '<div><strong>Legenda:</strong> kliknięcie tytułu = otwarcie maila &nbsp;·&nbsp; <strong>↗</strong> nowe okno &nbsp;·&nbsp; <strong>↩</strong> odpowiedź z gotową propozycją AI &nbsp;·&nbsp; <strong>⊘</strong> natychmiastowa blokada adresu w Google Sheets</div>' +
-    '<div style="margin-top:3px;">Gmail AI Triage v3.2 &nbsp;·&nbsp; Model: <code style="background:#eef2f6;color:#334155;padding:1px 4px;border-radius:3px;font-size:10px;">' +
+    '<div><strong>Legenda:</strong> kliknięcie tematu = otwarcie maila &nbsp;·&nbsp; <strong>↩ Odpowiedz</strong> = nowe okno z gotową propozycją AI &nbsp;·&nbsp; <strong>⊘ Zablokuj</strong> = natychmiastowa blokada adresu w Google Sheets</div>' +
+    '<div style="margin-top:3px;">Gmail AI Triage v3.3 &nbsp;·&nbsp; Model: <code style="background:#eef2f6;color:#334155;padding:1px 4px;border-radius:3px;font-size:10px;">' +
     escapeHtml_(params.modelUsed || CONFIG.GEMINI_MODELS[0]) +
     '</code> &nbsp;·&nbsp; Zakres od: ' +
     escapeHtml_(params.effectiveStartIso || '') +
@@ -1445,7 +1454,10 @@ function buildSummaryHtml_(params, timeStr) {
 }
 
 /**
- * Renderuje jedną sekcję jako zbitą, niską tabelę z kolorową wyłącznie PRAWĄ ramką grupy.
+ * Renderuje jedną sekcję jako zbitą, 3-kolumnową tabelę w formule „1 email = 2 linijki”:
+ *   Kolumna 1: linijka 1 = Temat (klikalny), linijka 2 = Nadawca · data
+ *   Kolumna 2: linijka 1-2 = Podsumowanie (+ opcjonalny actionTag)
+ *   Kolumna 3: linijka 1 = przycisk „↩ Odpowiedz” (sugerowana odpowiedź AI), linijka 2 = przycisk „⊘ Zablokuj”
  */
 function renderCompactSectionTable_(cfg) {
   const p = cfg.palette;
@@ -1477,15 +1489,14 @@ function renderCompactSectionTable_(cfg) {
     '</span>' +
     '</div>';
 
-  // Zbita 4-kolumnowa tabela
+  // Zbita 3-kolumnowa tabela (1 email = 2 linijki)
   html +=
-    '<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:11.5px;line-height:1.3;">' +
+    '<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;table-layout:fixed;font-size:11.5px;line-height:1.35;">' +
     '<thead>' +
     '<tr style="background:#fbfcfd;border-bottom:1px solid #eef1f5;color:#7b8794;font-size:9.5px;letter-spacing:0.4px;text-transform:uppercase;">' +
-    '<th align="left" style="padding:4px 8px;width:19%;font-weight:600;">Nadawca</th>' +
-    '<th align="left" style="padding:4px 8px;width:27%;font-weight:600;">Temat</th>' +
-    '<th align="left" style="padding:4px 8px;width:43%;font-weight:600;">Podsumowanie</th>' +
-    '<th align="right" style="padding:4px 8px;width:11%;font-weight:600;white-space:nowrap;">Akcje</th>' +
+    '<th align="left" style="padding:4px 8px;width:34%;font-weight:600;">Temat / Nadawca</th>' +
+    '<th align="left" style="padding:4px 8px;width:51%;font-weight:600;">Podsumowanie</th>' +
+    '<th align="right" style="padding:4px 8px;width:15%;font-weight:600;white-space:nowrap;">Akcje</th>' +
     '</tr>' +
     '</thead><tbody>';
 
@@ -1515,8 +1526,8 @@ function renderCompactSectionTable_(cfg) {
       : '';
 
     const replyBtnStyle = hasAiReply
-      ? 'display:inline-block;background:#edf5fd;color:#1a4d86;border:1px solid #c5ddf6;font-size:11px;font-weight:700;padding:2px 5px;border-radius:4px;text-decoration:none;'
-      : 'display:inline-block;background:#ffffff;color:#64748b;border:1px solid #dde3ea;font-size:11px;font-weight:600;padding:2px 5px;border-radius:4px;text-decoration:none;';
+      ? 'display:inline-block;min-width:78px;text-align:center;background:#edf5fd;color:#1a4d86;border:1px solid #c5ddf6;font-size:10.5px;font-weight:600;padding:2px 7px;border-radius:4px;text-decoration:none;line-height:1.3;'
+      : 'display:inline-block;min-width:78px;text-align:center;background:#ffffff;color:#475569;border:1px solid #dde3ea;font-size:10.5px;font-weight:600;padding:2px 7px;border-radius:4px;text-decoration:none;line-height:1.3;';
 
     const replyTitle = hasAiReply
       ? 'Otwórz odpowiedź z gotową propozycją AI: ' + truncate_(entry.suggestedReply.replace(/\n/g, ' '), 110)
@@ -1540,8 +1551,8 @@ function renderCompactSectionTable_(cfg) {
         : 'Ustaw WEB_APP_URL i setupBlacklistSheet() w Apps Script aby aktywować blokadę 1-klik';
 
     const blockBtnStyle = isInstantBlockReady
-      ? 'display:inline-block;background:#fff8f8;color:#b45353;border:1px solid #eccaca;font-size:11px;font-weight:700;padding:2px 5px;border-radius:4px;text-decoration:none;'
-      : 'display:inline-block;background:#ffffff;color:#94a3b8;border:1px solid #dde3ea;font-size:11px;font-weight:600;padding:2px 5px;border-radius:4px;text-decoration:none;';
+      ? 'display:inline-block;min-width:78px;text-align:center;background:#fff8f8;color:#b45353;border:1px solid #eccaca;font-size:10.5px;font-weight:600;padding:2px 7px;border-radius:4px;text-decoration:none;line-height:1.3;'
+      : 'display:inline-block;min-width:78px;text-align:center;background:#ffffff;color:#94a3b8;border:1px solid #dde3ea;font-size:10.5px;font-weight:600;padding:2px 7px;border-radius:4px;text-decoration:none;line-height:1.3;';
 
     html +=
       '<tr style="background:' +
@@ -1549,50 +1560,52 @@ function renderCompactSectionTable_(cfg) {
       ';' +
       borderBottom +
       '">' +
-      // Kolumna 1: Nadawca + krótka data
-      '<td valign="top" style="padding:5px 8px;">' +
-      '<div style="font-weight:600;color:#334155;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' +
-      escapeHtml_(truncate_(it.senderName, 24)) +
-      '</div>' +
-      '<div style="font-size:10px;color:#94a3b8;margin-top:1px;">' +
-      escapeHtml_(it.dateShort) +
-      '</div>' +
-      '</td>' +
-      // Kolumna 2: Klikalny tytuł przechodzący do maila
-      '<td valign="top" style="padding:5px 8px;">' +
+      // Kolumna 1 (2 linijki): Linijka 1 = Temat (klikalny), Linijka 2 = Nadawca · data
+      '<td valign="middle" style="padding:6px 8px;">' +
+      '<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.35;">' +
       replyBadge +
       '<a href="' +
       escapeHtml_(it.gmailUrl) +
+      '" target="_blank" rel="noopener noreferrer" title="' +
+      escapeHtml_(it.subject) +
       '" style="color:#0f172a;font-weight:600;text-decoration:none;font-size:11.5px;">' +
-      escapeHtml_(truncate_(it.subject, 64)) +
+      escapeHtml_(truncate_(it.subject, 58)) +
       '</a>' +
+      '</div>' +
+      '<div style="font-size:10.5px;color:#64748b;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.3;">' +
+      escapeHtml_(truncate_(it.senderName, 34)) +
+      ' &nbsp;·&nbsp; <span style="color:#94a3b8;">' +
+      escapeHtml_(it.dateShort) +
+      '</span>' +
+      '</div>' +
       '</td>' +
-      // Kolumna 3: Konkret (actionTag) + 1-zdaniowe podsumowanie
-      '<td valign="top" style="padding:5px 8px;color:#475569;font-size:11.5px;">' +
+      // Kolumna 2 (1-2 linijki): Podsumowanie (+ opcjonalny actionTag)
+      '<td valign="middle" style="padding:6px 8px;color:#475569;font-size:11.5px;line-height:1.35;">' +
+      '<div style="max-height:2.75em;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;">' +
       actionTagHtml +
       escapeHtml_(entry.summary) +
+      '</div>' +
       '</td>' +
-      // Kolumna 4: 3 kompaktowe ikony akcji (↗ nowe okno, ↩ odpowiedź z AI, ⊘ blokada w GSheet)
-      '<td valign="top" align="right" style="padding:5px 8px;white-space:nowrap;">' +
-      '<a href="' +
-      escapeHtml_(it.gmailUrl) +
-      '" target="_blank" rel="noopener noreferrer" title="Otwórz email w nowym oknie" ' +
-      'style="display:inline-block;background:#ffffff;color:#475569;border:1px solid #dde3ea;font-size:11px;font-weight:700;padding:2px 5px;border-radius:4px;text-decoration:none;">↗</a>' +
-      ' ' +
+      // Kolumna 3 (2 linijki): Linijka 1 = Odpowiedz (AI), Linijka 2 = Zablokuj
+      '<td valign="middle" align="right" style="padding:5px 8px;white-space:nowrap;">' +
+      '<div style="margin-bottom:3px;">' +
       '<a href="' +
       escapeHtml_(replyUrl) +
       '" target="_blank" rel="noopener noreferrer" title="' +
       escapeHtml_(replyTitle) +
       '" style="' +
       replyBtnStyle +
-      '">↩</a>' +
-      ' <a href="' +
+      '">↩ Odpowiedz</a>' +
+      '</div>' +
+      '<div>' +
+      '<a href="' +
       escapeHtml_(blockUrl) +
       '" target="_blank" rel="noopener noreferrer" title="' +
       escapeHtml_(blockTitle) +
       '" style="' +
       blockBtnStyle +
-      '">⊘</a>' +
+      '">⊘ Zablokuj</a>' +
+      '</div>' +
       '</td>' +
       '</tr>';
   });
@@ -1695,21 +1708,36 @@ function loadProcessedMap_() {
 }
 
 function saveProcessedMap_(map) {
-  const keys = Object.keys(map);
-  const maxEntries = 500;
-  let trimmed = map;
+  const maxEntries = 200;
+  const maxBytes = 8500; // Bezpiecznie poniżej limitu 9 KB PropertiesService (9216 B)
+  let keys = Object.keys(map || {});
 
   if (keys.length > maxEntries) {
-    trimmed = {};
-    keys.slice(keys.length - maxEntries).forEach(function (k) {
-      trimmed[k] = map[k];
-    });
+    keys = keys.slice(keys.length - maxEntries);
   }
 
-  PropertiesService.getScriptProperties().setProperty(
-    PROP_KEYS.PROCESSED_MAP,
-    JSON.stringify(trimmed)
-  );
+  let trimmed = {};
+  keys.forEach(function (k) {
+    trimmed[k] = map[k];
+  });
+
+  let serialized = JSON.stringify(trimmed);
+  while (serialized.length > maxBytes && keys.length > 1) {
+    // Odrzucaj najstarsze wpisy, aż zmieścimy się w limicie 9 KB
+    const dropCount = Math.max(1, Math.ceil(keys.length * 0.1));
+    keys = keys.slice(dropCount);
+    trimmed = {};
+    keys.forEach(function (k) {
+      trimmed[k] = map[k];
+    });
+    serialized = JSON.stringify(trimmed);
+  }
+
+  try {
+    PropertiesService.getScriptProperties().setProperty(PROP_KEYS.PROCESSED_MAP, serialized);
+  } catch (err) {
+    Logger.log('Ostrzeżenie: nie udało się zapisać PROCESSED_MAP (%s B): %s', serialized.length, err.message);
+  }
 }
 
 function normalizeIsoDate_(value) {
