@@ -3339,9 +3339,10 @@ function renderBulkSelectBody_(webAppUrl, token, snapshot, runId, noticeHtml, do
 
     sectionsHtml +=
       '<div style="border:1px solid #e6e9ef;border-right:4px solid ' + pal.rightBorder + ';border-radius:6px;overflow:hidden;margin-bottom:12px;background:#fff;">' +
-      '<div style="background:' + pal.headerBg + ';border-bottom:1px solid ' + pal.headerBorder + ';padding:7px 12px;font-size:12.5px;font-weight:700;color:' + pal.titleColor + ';">' +
-      escapeHtml_(sec.title) + ' (' + list.length + ')' +
-      '</div>';
+      '<label style="display:flex;align-items:center;gap:9px;background:' + pal.headerBg + ';border-bottom:1px solid ' + pal.headerBorder + ';padding:7px 12px;font-size:12.5px;font-weight:700;color:' + pal.titleColor + ';cursor:pointer;">' +
+      '<input type="checkbox" class="js-sec-toggle" data-sec="' + escapeHtml_(sec.key) + '" onchange="toggleSectionBulk(\'' + escapeHtml_(sec.key) + '\', this.checked)" style="width:18px;height:18px;flex-shrink:0;accent-color:' + pal.titleColor + ';">' +
+      '<span>' + escapeHtml_(sec.title) + ' (' + list.length + ')</span>' +
+      '</label>';
 
     list.forEach(function (it, idx) {
       const doneState = doneIds && doneIds[it.id];
@@ -3375,7 +3376,7 @@ function renderBulkSelectBody_(webAppUrl, token, snapshot, runId, noticeHtml, do
         '<div style="display:flex;align-items:stretch;' + borderBottom + (doneState ? 'opacity:0.6;' : '') + '">' +
         // Lewa część: checkbox + klikalny obszar zaznaczania
         '<label style="display:flex;align-items:flex-start;gap:10px;padding:10px 10px 10px 12px;flex:1;min-width:0;cursor:pointer;">' +
-        '<input type="checkbox" name="tid" value="' + escapeHtml_(it.id) + '" onchange="updateBulkCount()" style="width:20px;height:20px;margin-top:2px;flex-shrink:0;accent-color:#1a4d86;">' +
+        '<input type="checkbox" name="tid" value="' + escapeHtml_(it.id) + '" data-sec="' + escapeHtml_(sec.key) + '" onchange="onItemCheckboxChange(\'' + escapeHtml_(sec.key) + '\')" style="width:20px;height:20px;margin-top:2px;flex-shrink:0;accent-color:#1a4d86;">' +
         '<span style="flex:1;min-width:0;">' +
         '<div style="font-size:13px;font-weight:600;color:#0f172a;line-height:1.35;">' +
         newReplyBadge +
@@ -3445,7 +3446,10 @@ function renderBulkSelectBody_(webAppUrl, token, snapshot, runId, noticeHtml, do
     '</div>' +
     '<script>' +
     'function updateBulkCount(){var n=document.querySelectorAll("input[name=tid]:checked").length;var el=document.getElementById("bulkCount");if(el)el.textContent="Zaznaczono: "+n;}' +
-    'function toggleAllBulk(checked){var boxes=document.querySelectorAll("input[name=tid]");for(var i=0;i<boxes.length;i++){boxes[i].checked=checked;}updateBulkCount();}' +
+    'function syncSectionToggle(secKey){var items=document.querySelectorAll("input[name=tid][data-sec=\'"+secKey+"\']");var checked=0;for(var i=0;i<items.length;i++){if(items[i].checked)checked++;}var hdr=document.querySelector("input.js-sec-toggle[data-sec=\'"+secKey+"\']");if(hdr){hdr.checked=(items.length>0&&checked===items.length);hdr.indeterminate=(checked>0&&checked<items.length);}}' +
+    'function onItemCheckboxChange(secKey){syncSectionToggle(secKey);updateBulkCount();}' +
+    'function toggleSectionBulk(secKey,checked){var items=document.querySelectorAll("input[name=tid][data-sec=\'"+secKey+"\']");for(var i=0;i<items.length;i++){items[i].checked=checked;}syncSectionToggle(secKey);updateBulkCount();}' +
+    'function toggleAllBulk(checked){var boxes=document.querySelectorAll("input[name=tid]");for(var i=0;i<boxes.length;i++){boxes[i].checked=checked;}var secs=document.querySelectorAll("input.js-sec-toggle");for(var j=0;j<secs.length;j++){secs[j].checked=checked;secs[j].indeterminate=false;}updateBulkCount();}' +
     '(function(){' +
     '  var isMobile=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent||"");' +
     '  if(!isMobile)return;' +
