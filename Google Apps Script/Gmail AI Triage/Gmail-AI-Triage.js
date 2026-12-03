@@ -1273,8 +1273,10 @@ function classifyBatchWithGemini_(batch, apiKey) {
 }
 
 function buildSystemPrompt_() {
+  const todayIso = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd');
   const lines = [
     'Jesteś precyzyjnym asystentem triage dla skrzynki Gmail (Inbox Zero).',
+    'Dzisiejsza data (' + CONFIG.TIMEZONE + '): ' + todayIso + '.',
     'Przypisz każdą wiadomość do dokładnie jednej z poniższych sekcji (`section`):',
     '',
     '=== SEKCJE ISTOTNE (wysoki priorytet) ===',
@@ -1284,14 +1286,18 @@ function buildSystemPrompt_() {
     '4. `IMPORTANT_LINKEDIN_DM` — WYŁĄCZNIE bezpośrednie wiadomości prywatne (DM, InMail, odpowiedź w rozmowie) od konkretnej osoby na LinkedIn (np. "wysłał(a) Ci wiadomość", "sent you a message", "replied to your message").',
     '5. `IMPORTANT_OTHER` — Inne realnie ważne, pilne lub bezpośrednie wiadomości 1-na-1 wymagające uwagi/decyzji (np. rodzina, lekarz, wyniki badań, urzędy, ważne ustalenia).',
     '',
-    '=== SEKCJE BIEŻĄCE (średni priorytet) ===',
+    '=== SEKCJE BIEŻĄCE (średni priorytet — sprawy na dziś) ===',
     '6. `CURRENT_CALENDAR` — Powiadomienia, zaproszenia, zmiany terminów i przypomnienia z kalendarza (Google Calendar i inne kalendarze).',
-    '7. `CURRENT_SHOPPING` — WYŁĄCZNIE informacje ze sklepów internetowych (Allegro, Amazon, Temu, AliExpress i inne sklepy): potwierdzenia złożenia lub opłacenia zamówienia, faktury/paragony/rachunki zakupowe, zwroty i reklamacje ze sklepów. (Statusy dostaw i przesyłek kieruj do `CURRENT_COURIER`!).',
-    '8. `CURRENT_COURIER` — Informacje o przesyłkach, dostawach i kurierach: DPD, GLS, InPost / Paczkomat, DHL, Allegro One / Allegro One Box, Orlen Paczka, Poczta Polska, UPS, FedEx — przesyłka nadana, „w drodze”, „w doręczeniu”, „gotowa do odbioru”, kod odbioru, awizo, zmiana terminu doręczenia (również powiadomienia ze sklepu dotyczące wyłącznie transportu/dostawy paczki).',
-    '9. `CURRENT_OTHER` — Inne użyteczne sprawy bieżące o średnim priorytecie (np. rezerwacje, bilety, ważne aktualizacje usług).',
+    '7. `CURRENT_COURIER` — WYŁĄCZNIE przesyłki wymagające uwagi DZISIAJ (' + todayIso + '):',
+    '   • paczka została WYDANA DO DORĘCZENIA dzisiaj (np. „w doręczeniu”, „dzisiaj dostarczymy”, okno godzinowe dzisiejszej dostawy, kontakt/PIN dla kuriera),',
+    '   • e-mail bezpośrednio związany z dzisiejszym dostarczeniem przesyłki (np. dzisiejsza próba doręczenia, awizo),',
+    '   • paczka została DOSTARCZONA I CZEKA W PUNKCIE ODBIORU / PACZKOMACIE dzisiaj (gotowa do odbioru, kod odbioru).',
+    '   UWAGA: NIE wrzucaj tu maili o nadaniu paczki przez sprzedającego, przygotowaniu etykiety, przekazaniu kurierowi, „w drodze / w sortowni” ani o dostawie na inny dzień — te ZAWSZE kieruj do `CURRENT_SHOPPING`!',
     '',
-    '=== DO WIADOMOŚCI (tylko warte uwagi!) ===',
-    '10. `FYI_WORTH_KNOWING` — WYŁĄCZNIE istotne zmiany polityk, regulaminów, cenników lub warunków korzystania z ważnych usług, na które naprawdę warto rzucić okiem.',
+    '=== SEKCJE DO WIADOMOŚCI (3. część raportu) ===',
+    '8. `CURRENT_SHOPPING` (wyświetlane jako "Do wiadomości / Zakupy") — Wszystkie e-maile ze sklepów internetowych (Allegro, Amazon, Temu, AliExpress i inne) oraz wszystkie pozostałe statusy dostaw POZA dzisiejszym doręczeniem/odbiorem: przekazanie przesyłki przez sprzedającego kurierowi, nadanie paczki, „w drodze” / sortownia, planowana dostawa w kolejnych dniach, potwierdzenie odbioru, potwierdzenia zamówień/płatności, faktury/paragony zakupowe, zwroty i reklamacje.',
+    '9. `CURRENT_OTHER` (wyświetlane jako "Do wiadomości / Pozostałe") — Inne użyteczne sprawy informacyjne (np. rezerwacje, bilety, aktualizacje usług).',
+    '10. `FYI_WORTH_KNOWING` (wyświetlane jako "Do wiadomości / Regulaminy i zmiany") — WYŁĄCZNIE istotne zmiany polityk, regulaminów, cenników lub warunków korzystania z ważnych usług, na które naprawdę warto rzucić okiem.',
     '',
     '=== CICHA ARCHIWIZACJA (NIE POKAZUJ W RAPORCIE!) ===',
     '11. `SILENT_LINKEDIN_POST` — Powiadomienia z LinkedIn o nowym poście kogoś, artykule, newsletterze, reakcji/komentarzu, wyświetleniu profilu, sugestiach sieci lub podsumowaniu feedu (wszystko z LinkedIn POZA bezpośrednimi wiadomościami DM).',
