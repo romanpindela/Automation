@@ -49,7 +49,7 @@
  *   - Fail-safe: w razie awarii API wątek NIE dostaje etykiety i zostaje w Odebranych.
  *
  * Autor:    Roman Pindela (roman.pindela@gmail.com)
- * Wersja:   3.5.0
+ * Wersja:   3.6.0
  * Licencja: MIT
  */
 
@@ -164,12 +164,12 @@ const REPORT_SECTIONS = [
 
   // BIEŻĄCE — prawa ramka jasno beżowa
   { key: 'CURRENT_CALENDAR', group: 'CURRENT', title: 'Bieżące / Kalendarz', palette: 'beige' },
-  { key: 'CURRENT_SHOPPING', group: 'CURRENT', title: 'Bieżące / Zakupy', palette: 'beige' },
   { key: 'CURRENT_COURIER', group: 'CURRENT', title: 'Bieżące / Kurier', palette: 'beige' },
-  { key: 'CURRENT_OTHER', group: 'CURRENT', title: 'Bieżące / Pozostałe', palette: 'beige' },
 
-  // DO WIADOMOŚCI — prawa ramka bardzo jasno szara (tylko istotne zmiany regulaminów/polityk)
-  { key: 'FYI_WORTH_KNOWING', group: 'FYI', title: 'Do wiadomości', palette: 'gray' }
+  // DO WIADOMOŚCI (3. część) — prawa ramka bardzo jasno szara
+  { key: 'CURRENT_SHOPPING', group: 'FYI', title: 'Do wiadomości / Zakupy', palette: 'gray' },
+  { key: 'FYI_WORTH_KNOWING', group: 'FYI', title: 'Do wiadomości / Regulaminy i zmiany', palette: 'gray' },
+  { key: 'CURRENT_OTHER', group: 'FYI', title: 'Do wiadomości / Pozostałe', palette: 'gray' }
 ];
 
 const SECTION_PALETTES = {
@@ -629,8 +629,10 @@ function executeTriage_(options) {
 
 function resolveTriageLabelForSection_(section, labels) {
   if (section.indexOf('IMPORTANT_') === 0) return labels.important;
-  if (section.indexOf('CURRENT_') === 0) return labels.current;
-  if (section === 'FYI_WORTH_KNOWING') return labels.fyi;
+  if (section === 'CURRENT_CALENDAR' || section === 'CURRENT_COURIER') return labels.current;
+  if (section === 'CURRENT_SHOPPING' || section === 'CURRENT_OTHER' || section === 'FYI_WORTH_KNOWING') {
+    return labels.fyi;
+  }
   return labels.silent;
 }
 
@@ -1464,8 +1466,8 @@ function buildSummaryHtml_(params, timeStr) {
     '</td></tr>' +
     // Zwarty pasek stopki + legenda ikon
     '<tr><td style="padding:10px 16px 12px 16px;background:#fafbfc;border-top:1px solid #eef1f5;font-size:10.5px;color:#64748b;line-height:1.45;">' +
-    '<div><strong>Legenda:</strong> kliknięcie tematu = otwarcie maila &nbsp;·&nbsp; <strong>&#8617;</strong> odpowiedz (sugerowana odpowiedź AI) &nbsp;·&nbsp; <strong>&#128229;</strong> przywróć do Inbox i wyłącz z triage &nbsp;·&nbsp; <strong>&#8856;</strong> zablokuj nadawcę w Google Sheets</div>' +
-    '<div style="margin-top:3px;">Gmail AI Triage v3.5 &nbsp;·&nbsp; Model: <code style="background:#eef2f6;color:#334155;padding:1px 4px;border-radius:3px;font-size:10px;">' +
+    '<div><strong>Legenda:</strong> kliknięcie tematu = otwarcie maila &nbsp;·&nbsp; <strong>&#8617;</strong> odpowiedz (sugerowana odpowiedź AI) &nbsp;·&nbsp; <strong>&#10515;</strong> przywróć do Inbox i wyłącz z triage &nbsp;·&nbsp; <strong>&#8856;</strong> zablokuj nadawcę w Google Sheets</div>' +
+    '<div style="margin-top:3px;">Gmail AI Triage v3.6 &nbsp;·&nbsp; Model: <code style="background:#eef2f6;color:#334155;padding:1px 4px;border-radius:3px;font-size:10px;">' +
     escapeHtml_(params.modelUsed || CONFIG.GEMINI_MODELS[0]) +
     '</code> &nbsp;·&nbsp; Zakres od: ' +
     escapeHtml_(params.effectiveStartIso || '') +
@@ -1638,7 +1640,7 @@ function renderCompactSectionTable_(cfg) {
       escapeHtml_(restoreTitle) +
       '" style="' +
       actionLinkBase +
-      'color:#64748b;font-size:14px;">&#128229;</a>' +
+      'color:#64748b;font-size:15px;font-weight:600;">&#10515;</a>' +
       '</td></tr>' +
       '<tr><td align="center" valign="middle">' +
       '<a href="' +
