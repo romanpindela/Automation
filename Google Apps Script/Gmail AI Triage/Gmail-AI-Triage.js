@@ -49,7 +49,7 @@
  *   - Fail-safe: w razie awarii API wątek NIE dostaje etykiety i zostaje w Odebranych.
  *
  * Autor:    Roman Pindela (roman.pindela@gmail.com)
- * Wersja:   3.8.0
+ * Wersja:   3.9.0
  * Licencja: MIT
  */
 
@@ -1535,7 +1535,7 @@ function buildSummaryHtml_(params, timeStr) {
     '</td></tr>' +
     // Zwarty pasek stopki
     '<tr><td style="padding:10px 18px 12px 18px;background:#fafbfc;border-top:1px solid #eef1f5;font-size:10.5px;color:#64748b;line-height:1.45;">' +
-    '<div>Gmail AI Triage v3.8 &nbsp;·&nbsp; Model: <code style="background:#eef2f6;color:#334155;padding:1px 4px;border-radius:3px;font-size:10px;">' +
+    '<div>Gmail AI Triage v3.9 &nbsp;·&nbsp; Model: <code style="background:#eef2f6;color:#334155;padding:1px 4px;border-radius:3px;font-size:10px;">' +
     escapeHtml_(params.modelUsed || CONFIG.GEMINI_MODELS[0]) +
     '</code> &nbsp;·&nbsp; Zakres od: ' +
     escapeHtml_(params.effectiveStartIso || '') +
@@ -2406,6 +2406,42 @@ function doGet(e) {
   const action = (params.action || 'manage').toLowerCase();
   let noticeHtml = autoConnectNotice;
 
+  // PODGLĄD KONKRETNEGO EMAILA W WEB APP (DZIAŁA NIEZAWODNIE NA TELEFONIE I DESKTOPIE)
+  if (action === 'view') {
+    const threadId = String(params.tid || params.threadId || '').trim();
+    const runId = String(params.run || '').trim();
+    const backUrl = buildWebAppLink_(webAppUrl, { action: 'bulk', run: runId, token: expectedToken });
+
+    if (!threadId) {
+      noticeHtml += '<div class="alert alert-err">Brak identyfikatora wątku do wyświetlenia.</div>';
+    } else {
+      try {
+        const thread = GmailApp.getThreadById(threadId);
+        if (!thread) {
+          throw new Error('Nie znaleziono wątku w Gmail.');
+        }
+        const snapshot = loadReportSnapshot_(runId);
+        let snapItem = null;
+        if (snapshot && Array.isArray(snapshot.items)) {
+          for (let i = 0; i < snapshot.items.length; i++) {
+            if (snapshot.items[i].id === threadId) {
+              snapItem = snapshot.items[i];
+              break;
+            }
+          }
+        }
+        return HtmlService.createHtmlOutput(
+          buildWebAppPage_(
+            thread.getFirstMessageSubject() || 'Podgląd wiadomości',
+            renderThreadReaderBody_(webAppUrl, expectedToken, thread, snapItem, backUrl, noticeHtml)
+          )
+        ).setTitle('Gmail AI Triage — Podgląd wiadomości');
+      } catch (err) {
+        noticeHtml += '<div class="alert alert-err">Nie udało się otworzyć wiadomości: ' + escapeHtml_(err.message) + '</div>';
+      }
+    }
+  }
+
   // TRYB ZBIORCZY (CHECKBOXY): PRZYWRACANIE KILKU MAILI DO INBOX LUB BLOKOWANIE NADAWCÓW
   if (action === 'bulk' || action === 'bulk_apply') {
     const runId = String(params.run || '').trim();
@@ -3096,10 +3132,15 @@ function renderBulkSelectBody_(webAppUrl, token, snapshot, runId, noticeHtml, do
         ? ' &nbsp;·&nbsp; <span style="display:inline-block;background:' + pal.tagBg + ';color:' + pal.tagColor + ';font-size:10px;font-weight:600;padding:1px 5px;border-radius:3px;">' + escapeHtml_(it.t) + '</span>'
         : '';
       const gmailUrl = 'https://mail.google.com/mail/u/0/#all/' + it.id;
-      const replyUrl = buildComposeReplyUrl_(
-        { subject: it.s, senderEmail: it.e, replyToEmail: it.rt || it.e },
-        it.r || ''
-      );
+      const viewUrl = buildWebAppLink_(webAppUrl, {
+        action: 'view',
+        tid: it.id,
+        run: runId || snapshot.runId || '',
+        token: token
+      });
+      const replyItem = { subject: it.s, senderEmail: it.e, replyToEmail: it.rt || it.e };
+      const replyWebUrl = buildComposeReplyUrl_(replyItem, it.r || '');
+      const replyMailtoUrl = buildMailtoReplyUrl_(replyItem, it.r || '');
       const replyTitle = it.r
         ? 'Otwórz odpowiedź z gotową propozycją AI: ' + truncate_(it.r.replace(/\n/g, ' '), 120)
         : 'Otwórz okno odpowiedzi w Gmail';
@@ -3113,7 +3154,7 @@ function renderBulkSelectBody_(webAppUrl, token, snapshot, runId, noticeHtml, do
         '<span style="flex:1;min-width:0;">' +
         '<div style="font-size:13px;font-weight:600;color:#0f172a;line-height:1.35;">' +
         newReplyBadge +
-        '<a href="' + escapeHtml_(gmailUrl) + '" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation();" style="color:#0f172a;text-decoration:none;">' +
+        '<a class="js-open-link" href="' + escapeHtml_(gmailUrl) + '" data-mobile-href="' + escapeHtml_(viewUrl) + '" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation();" style="color:#0f172a;text-decoration:none;">' +
         escapeHtml_(it.s) +
         '</a>' +
         doneBadge +
@@ -3134,7 +3175,7 @@ function renderBulkSelectBody_(webAppUrl, token, snapshot, runId, noticeHtml, do
         '</label>' +
         // Prawa część: indywidualny przycisk sugerowanej odpowiedzi AI
         '<div style="display:flex;align-items:center;padding:8px 10px 8px 6px;border-left:1px solid #eef2f6;background:#fcfdff;">' +
-        '<a href="' + escapeHtml_(replyUrl) + '" target="_blank" rel="noopener noreferrer" title="' + escapeHtml_(replyTitle) + '" ' +
+        '<a class="js-reply-link" href="' + escapeHtml_(replyWebUrl) + '" data-mobile-href="' + escapeHtml_(replyMailtoUrl) + '" target="_blank" rel="noopener noreferrer" title="' + escapeHtml_(replyTitle) + '" ' +
         'style="display:inline-block;padding:8px 10px;border-radius:5px;border:1px solid ' + (it.r ? '#c5ddf6' : '#dde3ea') + ';background:' + (it.r ? '#edf5fd' : '#ffffff') + ';color:' + (it.r ? '#1a4d86' : '#475569') + ';font-size:12px;font-weight:600;text-decoration:none;white-space:nowrap;">' +
         '&#8617; Odpowiedz</a>' +
         '</div>' +
@@ -3179,6 +3220,141 @@ function renderBulkSelectBody_(webAppUrl, token, snapshot, runId, noticeHtml, do
     '<script>' +
     'function updateBulkCount(){var n=document.querySelectorAll("input[name=tid]:checked").length;var el=document.getElementById("bulkCount");if(el)el.textContent="Zaznaczono: "+n;}' +
     'function toggleAllBulk(checked){var boxes=document.querySelectorAll("input[name=tid]");for(var i=0;i<boxes.length;i++){boxes[i].checked=checked;}updateBulkCount();}' +
+    '(function(){' +
+    '  var isMobile=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent||"");' +
+    '  if(!isMobile)return;' +
+    '  var openLinks=document.querySelectorAll("a.js-open-link");' +
+    '  for(var i=0;i<openLinks.length;i++){var m=openLinks[i].getAttribute("data-mobile-href");if(m){openLinks[i].setAttribute("href",m);openLinks[i].setAttribute("target","_top");}}' +
+    '  var replyLinks=document.querySelectorAll("a.js-reply-link");' +
+    '  for(var j=0;j<replyLinks.length;j++){var r=replyLinks[j].getAttribute("data-mobile-href");if(r){replyLinks[j].setAttribute("href",r);replyLinks[j].removeAttribute("target");}}' +
+    '})();' +
+    '</script>'
+  );
+}
+
+/**
+ * Buduje link `mailto:` z gotowym tematem i sugerowaną odpowiedzią AI — na Androidzie i iOS
+ * otwiera bezpośrednio zainstalowaną aplikację Gmail w trybie pisania odpowiedzi.
+ */
+function buildMailtoReplyUrl_(item, suggestedReply) {
+  const toEmail = String((item && (item.replyToEmail || item.senderEmail)) || '').trim();
+  const baseSubject = String((item && item.subject) || '').trim();
+  const replySubject = /^re:/i.test(baseSubject) ? baseSubject : 'Re: ' + baseSubject;
+  const body = String(suggestedReply || '').trim();
+
+  const queryParts = [];
+  if (replySubject) {
+    queryParts.push('subject=' + encodeURIComponent(replySubject));
+  }
+  if (body) {
+    queryParts.push('body=' + encodeURIComponent(body));
+  }
+  return 'mailto:' + encodeURIComponent(toEmail) + (queryParts.length > 0 ? '?' + queryParts.join('&') : '');
+}
+
+/**
+ * Renderuje czytelny, mobilny podgląd konkretnego wątku email (`action=view`)
+ * z pełną treścią wiadomości, listą załączników oraz przyciskami akcji:
+ *   - ↩ Odpowiedz (otwiera aplikację Gmail przez `mailto:` na telefonie lub Gmail Web na desktopie)
+ *   - ⤓ Przywróć do Inbox (AI-Triage/Recznie)
+ *   - ⊘ Zablokuj nadawcę
+ */
+function renderThreadReaderBody_(webAppUrl, token, thread, snapItem, backUrl, noticeHtml) {
+  const threadId = thread.getId();
+  const subject = thread.getFirstMessageSubject() || '(brak tematu)';
+  const messages = thread.getMessages() || [];
+  const lastMsg = messages.length > 0 ? messages[messages.length - 1] : null;
+  const fromRaw = lastMsg ? (lastMsg.getFrom() || '') : '';
+  const senderInfo = parseSender_(fromRaw);
+  const replyToRaw = lastMsg && typeof lastMsg.getReplyTo === 'function' ? (lastMsg.getReplyTo() || '') : '';
+  const replyToInfo = parseSender_(replyToRaw || fromRaw);
+  const senderDomain = senderInfo.email.indexOf('@') !== -1 ? '@' + senderInfo.email.split('@')[1].toLowerCase() : '';
+  const suggestedReply = (snapItem && snapItem.r) ? snapItem.r : '';
+
+  const replyItem = {
+    subject: subject,
+    senderEmail: senderInfo.email,
+    replyToEmail: replyToInfo.email || senderInfo.email
+  };
+  const replyWebUrl = buildComposeReplyUrl_(replyItem, suggestedReply);
+  const replyMailtoUrl = buildMailtoReplyUrl_(replyItem, suggestedReply);
+  const gmailWebUrl = 'https://mail.google.com/mail/u/0/#all/' + threadId;
+  const restoreUrl = buildWebAppLink_(webAppUrl, { action: 'restore_inbox', threadId: threadId, token: token });
+  const blockUrl = buildWebAppLink_(webAppUrl, {
+    action: 'quick_block',
+    email: senderInfo.email,
+    domain: senderDomain,
+    sender: senderInfo.name,
+    token: token
+  });
+
+  // Renderowanie ostatnich maks. 5 wiadomości w wątku (od najnowszej)
+  const recentMessages = messages.slice(Math.max(0, messages.length - 5)).reverse();
+  let messagesHtml = '';
+  recentMessages.forEach(function (msg, idx) {
+    const mFrom = msg.getFrom() || '';
+    const mDate = Utilities.formatDate(msg.getDate(), CONFIG.TIMEZONE, 'dd.MM.yyyy HH:mm');
+    const plain = (msg.getPlainBody() || '')
+      .replace(/\r\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+      .slice(0, 6000);
+    const attachments = msg.getAttachments ? msg.getAttachments() : [];
+    let attHtml = '';
+    if (attachments && attachments.length > 0) {
+      const names = attachments.map(function (a) { return escapeHtml_(a.getName()); });
+      attHtml =
+        '<div style="margin-top:8px;padding:6px 8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:5px;font-size:11.5px;color:#475569;">' +
+        '<strong>Załączniki (' + attachments.length + '):</strong> ' + names.join(', ') +
+        '</div>';
+    }
+
+    messagesHtml +=
+      '<div class="card" style="padding:14px 16px;margin-bottom:10px;' + (idx > 0 ? 'border-right-color:#cbd5e1;' : '') + '">' +
+      '<div style="font-size:12px;font-weight:600;color:#0f172a;">' + escapeHtml_(mFrom) + '</div>' +
+      '<div style="font-size:11px;color:#64748b;margin-top:2px;margin-bottom:10px;">' + escapeHtml_(mDate) + '</div>' +
+      '<div style="font-size:13px;color:#1e293b;line-height:1.5;white-space:pre-wrap;word-break:break-word;">' +
+      escapeHtml_(plain || '(brak treści tekstowej)') +
+      '</div>' +
+      attHtml +
+      '</div>';
+  });
+
+  const aiReplyBox = suggestedReply
+    ? '<div class="card" style="padding:12px 14px;background:#f8fbff;border-right-color:#6ba8e5;">' +
+      '<div class="eyebrow">Sugerowana odpowiedź AI</div>' +
+      '<div style="font-size:12.5px;color:#1e293b;white-space:pre-wrap;line-height:1.45;margin:6px 0 10px 0;">' +
+      escapeHtml_(suggestedReply) +
+      '</div>' +
+      '<a class="btn btn-primary js-reply-link" href="' + escapeHtml_(replyWebUrl) + '" data-mobile-href="' + escapeHtml_(replyMailtoUrl) + '" target="_blank" rel="noopener noreferrer">' +
+      '&#8617; Otwórz tę odpowiedź w Gmail</a>' +
+      '</div>'
+    : '';
+
+  return (
+    noticeHtml +
+    '<div style="margin-bottom:10px;"><a class="link" target="_top" href="' + escapeHtml_(backUrl) + '">← Wróć do listy raportu</a></div>' +
+    '<div class="card" style="padding:14px 16px;">' +
+    '<div class="eyebrow">Podgląd wiadomości (' + messages.length + ' w wątku)</div>' +
+    '<h2 style="margin-bottom:10px;">' + escapeHtml_(subject) + '</h2>' +
+    '<div class="btn-row" style="margin-top:0;">' +
+    '<a class="btn btn-primary js-reply-link" href="' + escapeHtml_(replyWebUrl) + '" data-mobile-href="' + escapeHtml_(replyMailtoUrl) + '" target="_blank" rel="noopener noreferrer">&#8617; Odpowiedz</a>' +
+    '<a class="btn btn-secondary" target="_top" href="' + escapeHtml_(restoreUrl) + '">&#10515; Przywróć do Inbox</a>' +
+    (senderInfo.email
+      ? '<a class="btn btn-outline-danger" target="_top" href="' + escapeHtml_(blockUrl) + '">&#8856; Zablokuj nadawcę</a>'
+      : '') +
+    '<a class="btn btn-ghost" target="_blank" rel="noopener noreferrer" href="' + escapeHtml_(gmailWebUrl) + '">Gmail Web ↗</a>' +
+    '</div>' +
+    '</div>' +
+    aiReplyBox +
+    messagesHtml +
+    '<script>' +
+    '(function(){' +
+    '  var isMobile=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent||"");' +
+    '  if(!isMobile)return;' +
+    '  var replyLinks=document.querySelectorAll("a.js-reply-link");' +
+    '  for(var j=0;j<replyLinks.length;j++){var r=replyLinks[j].getAttribute("data-mobile-href");if(r){replyLinks[j].setAttribute("href",r);replyLinks[j].removeAttribute("target");}}' +
+    '})();' +
     '</script>'
   );
 }
