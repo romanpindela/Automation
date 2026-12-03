@@ -49,7 +49,7 @@
  *   - Fail-safe: w razie awarii API wątek NIE dostaje etykiety i zostaje w Odebranych.
  *
  * Autor:    Roman Pindela (roman.pindela@gmail.com)
- * Wersja:   3.4.0
+ * Wersja:   3.5.0
  * Licencja: MIT
  */
 
@@ -1464,8 +1464,8 @@ function buildSummaryHtml_(params, timeStr) {
     '</td></tr>' +
     // Zwarty pasek stopki + legenda ikon
     '<tr><td style="padding:10px 16px 12px 16px;background:#fafbfc;border-top:1px solid #eef1f5;font-size:10.5px;color:#64748b;line-height:1.45;">' +
-    '<div><strong>Legenda:</strong> kliknięcie tematu = otwarcie maila &nbsp;·&nbsp; <strong>↩</strong> odpowiedz (sugerowana odpowiedź AI) &nbsp;·&nbsp; <strong>⏎</strong> przywróć do Inbox i wyłącz z triage &nbsp;·&nbsp; <strong>⊘</strong> zablokuj nadawcę w Google Sheets</div>' +
-    '<div style="margin-top:3px;">Gmail AI Triage v3.4 &nbsp;·&nbsp; Model: <code style="background:#eef2f6;color:#334155;padding:1px 4px;border-radius:3px;font-size:10px;">' +
+    '<div><strong>Legenda:</strong> kliknięcie tematu = otwarcie maila &nbsp;·&nbsp; <strong>↩</strong> odpowiedz (sugerowana odpowiedź AI) &nbsp;·&nbsp; <strong>📥</strong> przywróć do Inbox i wyłącz z triage &nbsp;·&nbsp; <strong>⊘</strong> zablokuj nadawcę w Google Sheets</div>' +
+    '<div style="margin-top:3px;">Gmail AI Triage v3.5 &nbsp;·&nbsp; Model: <code style="background:#eef2f6;color:#334155;padding:1px 4px;border-radius:3px;font-size:10px;">' +
     escapeHtml_(params.modelUsed || CONFIG.GEMINI_MODELS[0]) +
     '</code> &nbsp;·&nbsp; Zakres od: ' +
     escapeHtml_(params.effectiveStartIso || '') +
@@ -1551,9 +1551,9 @@ function renderCompactSectionTable_(cfg) {
         '</span>'
       : '';
 
-    // Dyskretne, mało rzucające się w oczy przyciski (ghost / delikatna ramka)
-    const subtleBtnBase =
-      'display:inline-block;width:22px;text-align:center;background:transparent;color:#94a3b8;border:1px solid #e6ebf1;font-size:10.5px;font-weight:600;padding:1px 0;border-radius:4px;text-decoration:none;line-height:1.35;';
+    // Pełnowysokościowe, dyskretne przyciski dotykowe (wygodne na telefonie i desktopie)
+    const actionLinkBase =
+      'display:block;width:44px;padding:10px 0;text-align:center;text-decoration:none;line-height:1;';
 
     const replyTitle = hasAiReply
       ? 'Odpowiedz z gotową propozycją AI: ' + truncate_(entry.suggestedReply.replace(/\n/g, ' '), 110)
@@ -1569,7 +1569,7 @@ function renderCompactSectionTable_(cfg) {
       : it.gmailUrl;
 
     const restoreTitle = hasWebApp
-      ? 'Nie obsługuj w triage i przywróć do Inbox (do ręcznego zajęcia się)'
+      ? 'Przywróć do Inbox i wyłącz z triage (do ręcznego zajęcia się)'
       : 'Otwórz wiadomość (wdróż WEB_APP_URL aby przywracać do Inbox 1-klikiem)';
 
     const isInstantBlockReady = Boolean(hasWebApp && it.senderEmail);
@@ -1595,8 +1595,8 @@ function renderCompactSectionTable_(cfg) {
       ';' +
       borderBottom +
       '">' +
-      // Kolumna 1 (95%): 1) Temat, 2) Nadawca i data, 3) Podsumowanie
-      '<td valign="top" style="width:95%;padding:7px 10px;">' +
+      // Kolumna 1 (ok. 94%): 1) Temat, 2) Nadawca i data, 3) Podsumowanie
+      '<td valign="top" style="padding:8px 10px;">' +
       '<div style="line-height:1.35;">' +
       replyBadge +
       '<a href="' +
@@ -1619,35 +1619,37 @@ function renderCompactSectionTable_(cfg) {
       escapeHtml_(entry.summary) +
       '</div>' +
       '</td>' +
-      // Kolumna 2 (5%): 3 dyskretne przyciski po prawej stronie (↩ odpowiedz, ⏎ przywróć do Inbox, ⊘ zablokuj)
-      '<td valign="middle" align="right" style="width:5%;padding:6px 8px 6px 2px;white-space:nowrap;">' +
-      '<div style="margin-bottom:3px;">' +
+      // Kolumna 2 (prawa krawędź, pełna wysokość wiersza): 3 duże, dyskretne strefy klikalne
+      '<td valign="top" align="right" width="44" style="width:44px;padding:0;border-left:1px solid #eef2f6;background:#fcfdff;">' +
+      '<table width="44" cellpadding="0" cellspacing="0" border="0" style="width:44px;height:100%;border-collapse:collapse;">' +
+      '<tr><td align="center" valign="middle" style="border-bottom:1px solid #eef2f6;">' +
       '<a href="' +
       escapeHtml_(replyUrl) +
       '" target="_blank" rel="noopener noreferrer" title="' +
       escapeHtml_(replyTitle) +
       '" style="' +
-      subtleBtnBase +
-      '">↩</a>' +
-      '</div>' +
-      '<div style="margin-bottom:3px;">' +
+      actionLinkBase +
+      'color:#64748b;font-size:15px;font-weight:600;">↩</a>' +
+      '</td></tr>' +
+      '<tr><td align="center" valign="middle" style="border-bottom:1px solid #eef2f6;">' +
       '<a href="' +
       escapeHtml_(restoreUrl) +
       '" target="_blank" rel="noopener noreferrer" title="' +
       escapeHtml_(restoreTitle) +
       '" style="' +
-      subtleBtnBase +
-      '">⏎</a>' +
-      '</div>' +
-      '<div>' +
+      actionLinkBase +
+      'color:#64748b;font-size:14px;">📥</a>' +
+      '</td></tr>' +
+      '<tr><td align="center" valign="middle">' +
       '<a href="' +
       escapeHtml_(blockUrl) +
       '" target="_blank" rel="noopener noreferrer" title="' +
       escapeHtml_(blockTitle) +
       '" style="' +
-      subtleBtnBase +
-      '">⊘</a>' +
-      '</div>' +
+      actionLinkBase +
+      'color:#94a3b8;font-size:15px;font-weight:600;">⊘</a>' +
+      '</td></tr>' +
+      '</table>' +
       '</td>' +
       '</tr>';
   });
@@ -2326,7 +2328,7 @@ function doGet(e) {
 
   // PRZYWRÓCENIE WĄTKU DO INBOX I WYŁĄCZENIE Z OBSŁUGI TRIAGE (ETYKIETA AI-Triage/Recznie)
   if (action === 'restore_inbox') {
-    const threadId = String(params.threadId || '').trim();
+    const threadId = String(params.threadId || params.threadid || '').trim();
     const manageUrl = buildWebAppLink_(webAppUrl, { action: 'manage', token: expectedToken });
 
     if (!threadId) {
@@ -2341,6 +2343,7 @@ function doGet(e) {
         applyExclusiveTriageLabel_(thread, labels.manual);
         thread.moveToInbox();
         thread.markUnread();
+        Logger.log('Przywrócono wątek %s do Inbox (etykieta: %s).', threadId, CONFIG.LABELS.MANUAL);
 
         const subject = thread.getFirstMessageSubject() || '(brak tematu)';
         const inboxUrl = 'https://mail.google.com/mail/u/0/#inbox/' + threadId;
