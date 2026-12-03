@@ -8,8 +8,12 @@ Chmurowy automat działający 24/7, który **2 razy dziennie — o 9:00 i 15:00 
 
 ---
 
-## Przykładowy raport w Gmailu
+## Przykładowy widok (Inbox Zero i interaktywny panel raportu)
 
+### Skrzynka odbiorcza (Inbox Zero — 1 aktywny raport `[Gmail AI Triage]`)
+![Widok skrzynki Inbox Zero](assets/new_inbox_look.jpg)
+
+### Interaktywny panel raportu (Web App)
 ![Przykładowy raport Gmail AI Triage](assets/sample_raport.jpg)
 
 ---
