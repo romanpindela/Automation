@@ -49,7 +49,7 @@
  *   - Fail-safe: w razie awarii API wątek NIE dostaje etykiety i zostaje w Odebranych.
  *
  * Autor:    Roman Pindela (roman.pindela@gmail.com)
- * Wersja:   3.3.0
+ * Wersja:   3.4.0
  * Licencja: MIT
  */
 
@@ -114,6 +114,7 @@ const CONFIG = {
     CURRENT: 'AI-Triage/Sprawy-biezace',
     FYI: 'AI-Triage/Do-wiadomosci',
     SILENT: 'AI-Triage/Pominiete',
+    MANUAL: 'AI-Triage/Recznie',
     LINKEDIN: 'LinkedIn'
   },
 
@@ -567,6 +568,18 @@ function executeTriage_(options) {
     }
   }
 
+  // Sortowanie w każdej kategorii według daty — najnowsze maile zawsze u góry
+  REPORT_SECTIONS.forEach(function (sec) {
+    const arr = sectionBuckets[sec.key];
+    if (arr && arr.length > 1) {
+      arr.sort(function (a, b) {
+        const ta = a.item && a.item.date ? a.item.date.getTime() : 0;
+        const tb = b.item && b.item.date ? b.item.date.getTime() : 0;
+        return tb - ta;
+      });
+    }
+  });
+
   // Policzenie statystyk widocznych sekcji
   const counts = countReportGroups_(sectionBuckets);
 
@@ -687,7 +700,7 @@ function resolveEffectiveStartWindow_(nowDate, dryRun) {
  */
 function archiveAllInboxThreads_(skipThreadIds) {
   const skipMap = skipThreadIds || {};
-  const queryParts = ['in:inbox'];
+  const queryParts = ['in:inbox', '-label:"' + CONFIG.LABELS.MANUAL + '"'];
   if (CONFIG.SKIP_STARRED) {
     queryParts.push('-is:starred');
   }
@@ -697,7 +710,7 @@ function archiveAllInboxThreads_(skipThreadIds) {
 
   inboxThreads.forEach(function (thread) {
     const threadId = thread.getId();
-    if (skipMap[threadId]) {
+    if (skipMap[threadId] || hasManualLabel_(thread)) {
       return;
     }
     const subject = thread.getFirstMessageSubject() || '';
@@ -774,6 +787,11 @@ function fetchUnprocessedThreads_(processedMap, dateWindow, dryRun) {
       const msgDateIso = Utilities.formatDate(msgDate, CONFIG.TIMEZONE, 'yyyy-MM-dd');
 
       if (msgDateIso < dateWindow.effectiveStartIso) {
+        continue;
+      }
+
+      // Wątki oznaczone jako "AI-Triage/Recznie" są całkowicie wyłączone z triage
+      if (hasManualLabel_(thread)) {
         continue;
       }
 
@@ -861,6 +879,15 @@ function fetchUnprocessedThreads_(processedMap, dateWindow, dryRun) {
     skippedBlacklisted: skippedBlacklisted,
     processedMapDirty: processedMapDirty
   };
+}
+
+function hasManualLabel_(thread) {
+  const manualName = CONFIG.LABELS.MANUAL;
+  if (!manualName) return false;
+  const labels = thread.getLabels() || [];
+  return labels.some(function (lbl) {
+    return lbl.getName() === manualName;
+  });
 }
 
 function hasTriageLabel_(thread) {
@@ -1437,8 +1464,8 @@ function buildSummaryHtml_(params, timeStr) {
     '</td></tr>' +
     // Zwarty pasek stopki + legenda ikon
     '<tr><td style="padding:10px 16px 12px 16px;background:#fafbfc;border-top:1px solid #eef1f5;font-size:10.5px;color:#64748b;line-height:1.45;">' +
-    '<div><strong>Legenda:</strong> kliknięcie tematu = otwarcie maila &nbsp;·&nbsp; <strong>↩ Odpowiedz</strong> = nowe okno z gotową propozycją AI &nbsp;·&nbsp; <strong>⊘ Zablokuj</strong> = natychmiastowa blokada adresu w Google Sheets</div>' +
-    '<div style="margin-top:3px;">Gmail AI Triage v3.3 &nbsp;·&nbsp; Model: <code style="background:#eef2f6;color:#334155;padding:1px 4px;border-radius:3px;font-size:10px;">' +
+    '<div><strong>Legenda:</strong> kliknięcie tematu = otwarcie maila &nbsp;·&nbsp; <strong>↩</strong> odpowiedz (sugerowana odpowiedź AI) &nbsp;·&nbsp; <strong>⏎</strong> przywróć do Inbox i wyłącz z triage &nbsp;·&nbsp; <strong>⊘</strong> zablokuj nadawcę w Google Sheets</div>' +
+    '<div style="margin-top:3px;">Gmail AI Triage v3.4 &nbsp;·&nbsp; Model: <code style="background:#eef2f6;color:#334155;padding:1px 4px;border-radius:3px;font-size:10px;">' +
     escapeHtml_(params.modelUsed || CONFIG.GEMINI_MODELS[0]) +
     '</code> &nbsp;·&nbsp; Zakres od: ' +
     escapeHtml_(params.effectiveStartIso || '') +
@@ -1454,10 +1481,15 @@ function buildSummaryHtml_(params, timeStr) {
 }
 
 /**
- * Renderuje jedną sekcję jako zbitą, 3-kolumnową tabelę w formule „1 email = 2 linijki”:
- *   Kolumna 1: linijka 1 = Temat (klikalny), linijka 2 = Nadawca · data
- *   Kolumna 2: linijka 1-2 = Podsumowanie (+ opcjonalny actionTag)
- *   Kolumna 3: linijka 1 = przycisk „↩ Odpowiedz” (sugerowana odpowiedź AI), linijka 2 = przycisk „⊘ Zablokuj”
+ * Renderuje jedną sekcję jako czystą, 2-kolumnową tabelę (95% treść / 5% dyskretne przyciski):
+ *   Kolumna 1 (95%):
+ *     - linijka 1: Temat wiadomości (klikalny)
+ *     - linijka 2: Nadawca i data emaila (+ opcjonalny actionTag)
+ *     - linijka 3: Podsumowanie emaila
+ *   Kolumna 2 (5%, prawa strona, 3 dyskretne przyciski):
+ *     - ↩ Odpowiedz (sugerowana odpowiedź AI)
+ *     - ⏎ Przywróć do Inbox i nie obsługuj w triage (obsługa ręczna)
+ *     - ⊘ Zablokuj nadawcę (czarna lista Google Sheets)
  */
 function renderCompactSectionTable_(cfg) {
   const p = cfg.palette;
@@ -1489,16 +1521,10 @@ function renderCompactSectionTable_(cfg) {
     '</span>' +
     '</div>';
 
-  // Zbita 3-kolumnowa tabela (1 email = 2 linijki)
+  // 2-kolumnowa tabela: 95% treść wiadomości + 5% dyskretne przyciski z prawej strony
   html +=
-    '<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;table-layout:fixed;font-size:11.5px;line-height:1.35;">' +
-    '<thead>' +
-    '<tr style="background:#fbfcfd;border-bottom:1px solid #eef1f5;color:#7b8794;font-size:9.5px;letter-spacing:0.4px;text-transform:uppercase;">' +
-    '<th align="left" style="padding:4px 8px;width:34%;font-weight:600;">Temat / Nadawca</th>' +
-    '<th align="left" style="padding:4px 8px;width:51%;font-weight:600;">Podsumowanie</th>' +
-    '<th align="right" style="padding:4px 8px;width:15%;font-weight:600;white-space:nowrap;">Akcje</th>' +
-    '</tr>' +
-    '</thead><tbody>';
+    '<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:11.5px;line-height:1.35;">' +
+    '<tbody>';
 
   cfg.items.forEach(function (entry, idx) {
     const it = entry.item;
@@ -1512,28 +1538,41 @@ function renderCompactSectionTable_(cfg) {
         p.headerBg +
         ';color:' +
         p.titleColor +
-        ';font-size:9px;font-weight:700;padding:0px 4px;border-radius:3px;margin-right:4px;">Nowa odp.</span>'
+        ';font-size:9px;font-weight:700;padding:0px 4px;border-radius:3px;margin-right:5px;">Nowa odp.</span>'
       : '';
 
     const actionTagHtml = entry.actionTag
-      ? '<span style="display:inline-block;background:' +
+      ? ' &nbsp;·&nbsp; <span style="display:inline-block;background:' +
         p.tagBg +
         ';color:' +
         p.tagColor +
-        ';font-size:10px;font-weight:600;padding:0px 5px;border-radius:3px;margin-right:5px;white-space:nowrap;">' +
+        ';font-size:9.5px;font-weight:600;padding:0px 5px;border-radius:3px;white-space:nowrap;">' +
         escapeHtml_(entry.actionTag) +
         '</span>'
       : '';
 
-    const replyBtnStyle = hasAiReply
-      ? 'display:inline-block;min-width:78px;text-align:center;background:#edf5fd;color:#1a4d86;border:1px solid #c5ddf6;font-size:10.5px;font-weight:600;padding:2px 7px;border-radius:4px;text-decoration:none;line-height:1.3;'
-      : 'display:inline-block;min-width:78px;text-align:center;background:#ffffff;color:#475569;border:1px solid #dde3ea;font-size:10.5px;font-weight:600;padding:2px 7px;border-radius:4px;text-decoration:none;line-height:1.3;';
+    // Dyskretne, mało rzucające się w oczy przyciski (ghost / delikatna ramka)
+    const subtleBtnBase =
+      'display:inline-block;width:22px;text-align:center;background:transparent;color:#94a3b8;border:1px solid #e6ebf1;font-size:10.5px;font-weight:600;padding:1px 0;border-radius:4px;text-decoration:none;line-height:1.35;';
 
     const replyTitle = hasAiReply
-      ? 'Otwórz odpowiedź z gotową propozycją AI: ' + truncate_(entry.suggestedReply.replace(/\n/g, ' '), 110)
-      : 'Otwórz odpowiedź w nowym oknie';
+      ? 'Odpowiedz z gotową propozycją AI: ' + truncate_(entry.suggestedReply.replace(/\n/g, ' '), 110)
+      : 'Odpowiedz w nowym oknie';
 
-    const isInstantBlockReady = Boolean(cfg.webAppUrl && it.senderEmail);
+    const hasWebApp = Boolean(cfg.webAppUrl);
+    const restoreUrl = hasWebApp
+      ? buildWebAppLink_(cfg.webAppUrl, {
+          action: 'restore_inbox',
+          threadId: it.threadId,
+          token: cfg.webAppToken
+        })
+      : it.gmailUrl;
+
+    const restoreTitle = hasWebApp
+      ? 'Nie obsługuj w triage i przywróć do Inbox (do ręcznego zajęcia się)'
+      : 'Otwórz wiadomość (wdróż WEB_APP_URL aby przywracać do Inbox 1-klikiem)';
+
+    const isInstantBlockReady = Boolean(hasWebApp && it.senderEmail);
     const blockUrl = isInstantBlockReady
       ? buildWebAppLink_(cfg.webAppUrl, {
           action: 'quick_block',
@@ -1545,14 +1584,10 @@ function renderCompactSectionTable_(cfg) {
       : cfg.sheetUrl || 'https://script.google.com/';
 
     const blockTitle = isInstantBlockReady
-      ? 'Dodaj adres (' + it.senderEmail + ') automatycznie do czarnej listy w Google Sheets'
+      ? 'Zablokuj nadawcę (' + it.senderEmail + ') — dodaj do czarnej listy w Google Sheets'
       : cfg.sheetUrl
-        ? 'Otwórz Arkusz czarnej listy Google Sheets (zapisz WEB_APP_URL aby ⊘ blokował automatycznie 1-klikiem)'
+        ? 'Otwórz Arkusz czarnej listy Google Sheets (zapisz WEB_APP_URL aby ⊘ blokował 1-klikiem)'
         : 'Ustaw WEB_APP_URL i setupBlacklistSheet() w Apps Script aby aktywować blokadę 1-klik';
-
-    const blockBtnStyle = isInstantBlockReady
-      ? 'display:inline-block;min-width:78px;text-align:center;background:#fff8f8;color:#b45353;border:1px solid #eccaca;font-size:10.5px;font-weight:600;padding:2px 7px;border-radius:4px;text-decoration:none;line-height:1.3;'
-      : 'display:inline-block;min-width:78px;text-align:center;background:#ffffff;color:#94a3b8;border:1px solid #dde3ea;font-size:10.5px;font-weight:600;padding:2px 7px;border-radius:4px;text-decoration:none;line-height:1.3;';
 
     html +=
       '<tr style="background:' +
@@ -1560,42 +1595,49 @@ function renderCompactSectionTable_(cfg) {
       ';' +
       borderBottom +
       '">' +
-      // Kolumna 1 (2 linijki): Linijka 1 = Temat (klikalny), Linijka 2 = Nadawca · data
-      '<td valign="middle" style="padding:6px 8px;">' +
-      '<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.35;">' +
+      // Kolumna 1 (95%): 1) Temat, 2) Nadawca i data, 3) Podsumowanie
+      '<td valign="top" style="width:95%;padding:7px 10px;">' +
+      '<div style="line-height:1.35;">' +
       replyBadge +
       '<a href="' +
       escapeHtml_(it.gmailUrl) +
-      '" target="_blank" rel="noopener noreferrer" title="' +
+      '" target="_blank" rel="noopener noreferrer" title="Otwórz wiadomość w Gmail" style="color:#0f172a;font-weight:600;text-decoration:none;font-size:12px;">' +
       escapeHtml_(it.subject) +
-      '" style="color:#0f172a;font-weight:600;text-decoration:none;font-size:11.5px;">' +
-      escapeHtml_(truncate_(it.subject, 58)) +
       '</a>' +
       '</div>' +
-      '<div style="font-size:10.5px;color:#64748b;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.3;">' +
-      escapeHtml_(truncate_(it.senderName, 34)) +
+      '<div style="font-size:10.5px;color:#64748b;margin-top:2px;line-height:1.3;">' +
+      escapeHtml_(it.senderName) +
+      (it.senderEmail && it.senderName.toLowerCase().indexOf(it.senderEmail.toLowerCase()) === -1
+        ? ' <span style="color:#94a3b8;">&lt;' + escapeHtml_(it.senderEmail) + '&gt;</span>'
+        : '') +
       ' &nbsp;·&nbsp; <span style="color:#94a3b8;">' +
       escapeHtml_(it.dateShort) +
       '</span>' +
-      '</div>' +
-      '</td>' +
-      // Kolumna 2 (1-2 linijki): Podsumowanie (+ opcjonalny actionTag)
-      '<td valign="middle" style="padding:6px 8px;color:#475569;font-size:11.5px;line-height:1.35;">' +
-      '<div style="max-height:2.75em;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;">' +
       actionTagHtml +
+      '</div>' +
+      '<div style="font-size:11.5px;color:#475569;margin-top:3px;line-height:1.38;">' +
       escapeHtml_(entry.summary) +
       '</div>' +
       '</td>' +
-      // Kolumna 3 (2 linijki): Linijka 1 = Odpowiedz (AI), Linijka 2 = Zablokuj
-      '<td valign="middle" align="right" style="padding:5px 8px;white-space:nowrap;">' +
+      // Kolumna 2 (5%): 3 dyskretne przyciski po prawej stronie (↩ odpowiedz, ⏎ przywróć do Inbox, ⊘ zablokuj)
+      '<td valign="middle" align="right" style="width:5%;padding:6px 8px 6px 2px;white-space:nowrap;">' +
       '<div style="margin-bottom:3px;">' +
       '<a href="' +
       escapeHtml_(replyUrl) +
       '" target="_blank" rel="noopener noreferrer" title="' +
       escapeHtml_(replyTitle) +
       '" style="' +
-      replyBtnStyle +
-      '">↩ Odpowiedz</a>' +
+      subtleBtnBase +
+      '">↩</a>' +
+      '</div>' +
+      '<div style="margin-bottom:3px;">' +
+      '<a href="' +
+      escapeHtml_(restoreUrl) +
+      '" target="_blank" rel="noopener noreferrer" title="' +
+      escapeHtml_(restoreTitle) +
+      '" style="' +
+      subtleBtnBase +
+      '">⏎</a>' +
       '</div>' +
       '<div>' +
       '<a href="' +
@@ -1603,8 +1645,8 @@ function renderCompactSectionTable_(cfg) {
       '" target="_blank" rel="noopener noreferrer" title="' +
       escapeHtml_(blockTitle) +
       '" style="' +
-      blockBtnStyle +
-      '">⊘ Zablokuj</a>' +
+      subtleBtnBase +
+      '">⊘</a>' +
       '</div>' +
       '</td>' +
       '</tr>';
@@ -1690,6 +1732,7 @@ function ensureLabelsExist_() {
     current: getOrCreateLabel_(CONFIG.LABELS.CURRENT),
     fyi: getOrCreateLabel_(CONFIG.LABELS.FYI),
     silent: getOrCreateLabel_(CONFIG.LABELS.SILENT),
+    manual: getOrCreateLabel_(CONFIG.LABELS.MANUAL),
     linkedin: getOrCreateLabel_(CONFIG.LABELS.LINKEDIN)
   };
 }
@@ -2280,6 +2323,85 @@ function doGet(e) {
   const webAppUrl = getWebAppUrl_() || serviceUrl || '';
   const action = (params.action || 'manage').toLowerCase();
   let noticeHtml = autoConnectNotice;
+
+  // PRZYWRÓCENIE WĄTKU DO INBOX I WYŁĄCZENIE Z OBSŁUGI TRIAGE (ETYKIETA AI-Triage/Recznie)
+  if (action === 'restore_inbox') {
+    const threadId = String(params.threadId || '').trim();
+    const manageUrl = buildWebAppLink_(webAppUrl, { action: 'manage', token: expectedToken });
+
+    if (!threadId) {
+      noticeHtml += '<div class="alert alert-err">Brak identyfikatora wątku do przywrócenia.</div>';
+    } else {
+      try {
+        const thread = GmailApp.getThreadById(threadId);
+        if (!thread) {
+          throw new Error('Nie znaleziono wątku w Gmail (być może został usunięty).');
+        }
+        const labels = ensureLabelsExist_();
+        applyExclusiveTriageLabel_(thread, labels.manual);
+        thread.moveToInbox();
+        thread.markUnread();
+
+        const subject = thread.getFirstMessageSubject() || '(brak tematu)';
+        const inboxUrl = 'https://mail.google.com/mail/u/0/#inbox/' + threadId;
+        const undoUrl = buildWebAppLink_(webAppUrl, {
+          action: 'undo_restore_inbox',
+          threadId: threadId,
+          token: expectedToken
+        });
+
+        const body =
+          noticeHtml +
+          '<div class="card">' +
+          '<div class="eyebrow">Gmail AI Triage · Obsługa ręczna</div>' +
+          '<h2>Przywrócono wiadomość do Inbox</h2>' +
+          '<div class="alert alert-ok">Wątek <strong>' +
+          escapeHtml_(subject) +
+          '</strong> został przeniesiony do <strong>Odebranych (Inbox)</strong>, oznaczony jako nieprzeczytany oraz wyłączony z przyszłego triage (etykieta <code>' +
+          escapeHtml_(CONFIG.LABELS.MANUAL) +
+          '</code>).</div>' +
+          '<div class="btn-row">' +
+          '<a class="btn btn-primary" target="_blank" rel="noopener noreferrer" href="' +
+          escapeHtml_(inboxUrl) +
+          '">Otwórz wiadomość w Inbox ↗</a>' +
+          '<a class="btn btn-outline-danger" target="_top" href="' +
+          escapeHtml_(undoUrl) +
+          '">Cofnij (wróć do archiwum)</a>' +
+          '</div>' +
+          '<div style="margin-top:16px;"><a class="link" target="_top" href="' +
+          escapeHtml_(manageUrl) +
+          '">← Panel czarnej listy</a></div>' +
+          '</div>';
+
+        return HtmlService.createHtmlOutput(buildWebAppPage_('Przywrócono do Inbox', body))
+          .setTitle('Gmail AI Triage — Przywrócono do Inbox');
+      } catch (err) {
+        noticeHtml +=
+          '<div class="alert alert-err">Nie udało się przywrócić wątku do Inbox: ' +
+          escapeHtml_(err.message) +
+          '</div>';
+      }
+    }
+  }
+
+  // COFNIĘCIE PRZYWRÓCENIA DO INBOX (PONOWNA ARCHIWIZACJA)
+  if (action === 'undo_restore_inbox' && params.threadId) {
+    const threadId = String(params.threadId || '').trim();
+    try {
+      const thread = GmailApp.getThreadById(threadId);
+      if (thread) {
+        const labels = ensureLabelsExist_();
+        applyExclusiveTriageLabel_(thread, labels.important);
+        thread.moveToArchive();
+        noticeHtml +=
+          '<div class="alert alert-ok">Cofnięto — wątek <strong>' +
+          escapeHtml_(thread.getFirstMessageSubject() || '(brak tematu)') +
+          '</strong> wrócił do archiwum.</div>';
+      }
+    } catch (err) {
+      noticeHtml += '<div class="alert alert-err">Nie udało się cofnąć operacji: ' + escapeHtml_(err.message) + '</div>';
+    }
+  }
 
   // NATYCHMIASTOWA 1-KLIK BLOKADA ADRESU Z RAPORTU EMAIL -> ZAPIS PROSTO DO GOOGLE SHEETS
   if (action === 'quick_block') {
