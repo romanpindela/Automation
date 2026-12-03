@@ -49,7 +49,7 @@
  *   - Fail-safe: w razie awarii API wątek NIE dostaje etykiety i zostaje w Odebranych.
  *
  * Autor:    Roman Pindela (roman.pindela@gmail.com)
- * Wersja:   4.0.0
+ * Wersja:   4.1.0
  * Licencja: MIT
  */
 
@@ -121,6 +121,7 @@ const CONFIG = {
     FYI: 'AI-Triage/Do-wiadomosci',
     SILENT: 'AI-Triage/Pominiete',
     MANUAL: 'AI-Triage/Recznie',
+    DISMISSED: 'AI-Triage/Wykluczone',
     LINKEDIN: 'LinkedIn'
   },
 
@@ -714,8 +715,8 @@ function mergeCarryOverFromActiveReport_(sectionBuckets, newThreadIds, blacklist
     }
     try {
       const th = GmailApp.getThreadById(it.id);
-      if (!th || th.isInTrash() || hasManualLabel_(th)) {
-        return; // Usunięty lub przywrócony ręcznie do Inbox -> nie przenoś do kolejnego triage
+      if (!th || th.isInTrash() || hasExcludedTriageLabel_(th)) {
+        return; // Usunięty, przywrócony do Inbox lub wykluczony z triage -> nie przenoś
       }
     } catch (e) {
       return;
@@ -914,8 +915,8 @@ function fetchUnprocessedThreads_(processedMap, dateWindow, dryRun, lastRunTs) {
         continue;
       }
 
-      // Wątki oznaczone jako "AI-Triage/Recznie" są całkowicie wyłączone z triage
-      if (hasManualLabel_(thread)) {
+      // Wątki oznaczone jako "AI-Triage/Recznie" lub "AI-Triage/Wykluczone" są trwale wyłączone z triage
+      if (hasExcludedTriageLabel_(thread)) {
         continue;
       }
 
@@ -1013,6 +1014,16 @@ function hasManualLabel_(thread) {
   const labels = thread.getLabels() || [];
   return labels.some(function (lbl) {
     return lbl.getName() === manualName;
+  });
+}
+
+function hasExcludedTriageLabel_(thread) {
+  const manualName = CONFIG.LABELS.MANUAL;
+  const dismissedName = CONFIG.LABELS.DISMISSED;
+  const labels = thread.getLabels() || [];
+  return labels.some(function (lbl) {
+    const n = lbl.getName();
+    return (manualName && n === manualName) || (dismissedName && n === dismissedName);
   });
 }
 
@@ -1658,7 +1669,7 @@ function buildSummaryHtml_(params, timeStr) {
     '</td></tr>' +
     // Zwarty pasek stopki
     '<tr><td style="padding:10px 18px 12px 18px;background:#fafbfc;border-top:1px solid #eef1f5;font-size:10.5px;color:#64748b;line-height:1.45;">' +
-    '<div>Gmail AI Triage v4.0 &nbsp;·&nbsp; Model: <code style="background:#eef2f6;color:#334155;padding:1px 4px;border-radius:3px;font-size:10px;">' +
+    '<div>Gmail AI Triage v4.1 &nbsp;·&nbsp; Model: <code style="background:#eef2f6;color:#334155;padding:1px 4px;border-radius:3px;font-size:10px;">' +
     escapeHtml_(params.modelUsed || CONFIG.GEMINI_MODELS[0]) +
     '</code> &nbsp;·&nbsp; Zakres od: ' +
     escapeHtml_(params.effectiveStartIso || '') +
@@ -1928,6 +1939,7 @@ function ensureLabelsExist_() {
     fyi: getOrCreateLabel_(CONFIG.LABELS.FYI),
     silent: getOrCreateLabel_(CONFIG.LABELS.SILENT),
     manual: getOrCreateLabel_(CONFIG.LABELS.MANUAL),
+    dismissed: getOrCreateLabel_(CONFIG.LABELS.DISMISSED),
     linkedin: getOrCreateLabel_(CONFIG.LABELS.LINKEDIN)
   };
 }
@@ -2572,12 +2584,40 @@ function doGet(e) {
     const selectedIds = (e && e.parameters && Array.isArray(e.parameters.tid))
       ? e.parameters.tid.filter(Boolean)
       : (params.tid ? [String(params.tid)] : []);
-    const snapshot = loadReportSnapshot_(runId);
+    let snapshot = loadReportSnapshot_(runId);
     const doneIds = {};
 
     if (action === 'bulk_apply') {
       if (selectedIds.length === 0) {
         noticeHtml += '<div class="alert alert-info">Nie zaznaczono żadnych wiadomości. Zaznacz co najmniej jedną pozycję na liście.</div>';
+      } else if (bulkOp === 'dismiss_triage') {
+        const labels = ensureLabelsExist_();
+        let dismissed = 0;
+        let failed = 0;
+        selectedIds.forEach(function (tid) {
+          try {
+            const thread = GmailApp.getThreadById(tid);
+            if (thread) {
+              applyExclusiveTriageLabel_(thread, labels.dismissed);
+              thread.moveToArchive();
+              dismissed++;
+            } else {
+              failed++;
+            }
+          } catch (err) {
+            Logger.log('Błąd wykluczania wątku %s z triage: %s', tid, err.message);
+            failed++;
+          }
+        });
+        snapshot = removeThreadsFromSnapshot_(runId, selectedIds, snapshot);
+        noticeHtml +=
+          '<div class="alert alert-ok">Wyrzucono z tego i kolejnych raportów triage (etykieta <code>' +
+          escapeHtml_(CONFIG.LABELS.DISMISSED) +
+          '</code>, archiwum): <strong>' +
+          dismissed +
+          '</strong>' +
+          (failed > 0 ? ' (błędy: ' + failed + ')' : '') +
+          '.</div>';
       } else if (bulkOp === 'restore_inbox') {
         const labels = ensureLabelsExist_();
         let restored = 0;
@@ -3211,6 +3251,59 @@ function loadReportSnapshot_(runId) {
   }
 }
 
+/**
+ * Usuwa wskazane threadId z zapisanej migawki raportu (CacheService + ScriptProperties),
+ * aby wyrzucone maile zniknęły natychmiast z bieżącej strony raportu i nie przenosiły się dalej.
+ */
+function removeThreadsFromSnapshot_(runId, threadIds, currentSnapshot) {
+  const dropSet = {};
+  (threadIds || []).forEach(function (id) {
+    if (id) dropSet[String(id)] = true;
+  });
+
+  const snap = currentSnapshot || loadReportSnapshot_(runId);
+  if (!snap || !Array.isArray(snap.items)) {
+    return snap;
+  }
+
+  const updated = {
+    runId: snap.runId,
+    time: snap.time,
+    items: snap.items.filter(function (it) {
+      return it && it.id && !dropSet[String(it.id)];
+    })
+  };
+
+  const targetRunId = runId || snap.runId || '';
+  if (targetRunId) {
+    try {
+      CacheService.getScriptCache().put('TRIAGE_RUN_' + targetRunId, JSON.stringify(updated), 21600);
+    } catch (e) {
+      // ignoruj
+    }
+  }
+
+  try {
+    const rawProp = PropertiesService.getScriptProperties().getProperty(PROP_KEYS.LAST_REPORT);
+    if (rawProp) {
+      const propSnap = JSON.parse(rawProp);
+      if (propSnap && Array.isArray(propSnap.items)) {
+        propSnap.items = propSnap.items.filter(function (it) {
+          return it && it.id && !dropSet[String(it.id)];
+        });
+        const serialized = JSON.stringify(propSnap);
+        if (serialized.length <= 8400) {
+          PropertiesService.getScriptProperties().setProperty(PROP_KEYS.LAST_REPORT, serialized);
+        }
+      }
+    }
+  } catch (e) {
+    // ignoruj
+  }
+
+  return updated;
+}
+
 function renderBulkSelectBody_(webAppUrl, token, snapshot, runId, noticeHtml, doneIds) {
   const manageUrl = buildWebAppLink_(webAppUrl, { action: 'manage', token: token });
 
@@ -3334,6 +3427,7 @@ function renderBulkSelectBody_(webAppUrl, token, snapshot, runId, noticeHtml, do
     '<div style="position:sticky;bottom:10px;background:#ffffff;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;box-shadow:0 4px 14px rgba(15,23,42,0.12);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">' +
     '<span id="bulkCount" style="font-size:12.5px;font-weight:600;color:#334155;">Zaznaczono: 0</span>' +
     '<div style="display:flex;flex-wrap:wrap;gap:8px;">' +
+    '<button type="submit" name="op" value="dismiss_triage" title="Wyrzuć zaznaczone z tego i kolejnych raportów triage (zostają w archiwum)" class="btn btn-ghost">&#10005; Nie obsługuj</button>' +
     '<button type="submit" name="op" value="restore_inbox" class="btn btn-primary">&#10515; Przywróć zaznaczone do Inbox</button>' +
     '<button type="submit" name="op" value="block_senders" class="btn btn-outline-danger">&#8856; Zablokuj nadawców</button>' +
     '</div>' +
