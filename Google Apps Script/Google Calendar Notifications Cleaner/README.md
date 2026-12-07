@@ -1,162 +1,162 @@
-# Google Calendar Notifications Cleaner — hurtowe usuwanie powiadomień ze wszystkich kalendarzy Google (Google Apps Script + Calendar API v3)
+# Google Calendar Notifications Cleaner — Bulk-Remove Notifications Across All Google Calendars (Google Apps Script + Calendar API v3)
 
 [![Google Apps Script](https://img.shields.io/badge/Google%20Apps%20Script-V8-4285F4.svg)](https://developers.google.com/apps-script)
 [![Google Calendar API](https://img.shields.io/badge/Google%20Calendar%20API-v3-34A853.svg)](https://developers.google.com/calendar/api)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/licenses/MIT)
 
-Skrypt Google Apps Script działający bezpośrednio na Twoim koncie Google, który w **~20–30 sekund** hurtowo usuwa powiadomienia (**zarówno e-mail, jak i wyskakujące „Notification” / `popup`**) ze wszystkich wydarzeń cyklicznych oraz przyszłych wydarzeń pojedynczych we wszystkich Twoich kalendarzach Google, a jednocześnie **zeruje domyślne powiadomienia na każdym kalendarzu** (`defaultReminders: []`), dzięki czemu nowo tworzone wydarzenia czasowe nie dostają niechcianych przypomnień.
+A cloud-native Google Apps Script utility running directly inside your own Google account that bulk-removes notifications (**both email and popup/"Notification" alerts**) from all recurring events and upcoming single events across all your Google Calendars in **~20–30 seconds**, while simultaneously **resetting default calendar reminders to none** (`defaultReminders: []`) so newly created timed events no longer receive unwanted alerts.
 
 ---
 
-## Jaki problem rozwiązuje
+## Problem Statement
 
-Korzystając przez lata z wielu kalendarzy Google (głównego, współdzielonego rodzinnego, firmowego, importowanych plików `.ics` czy integracji z narzędziami typu Todoist / Copilot / Outlook), bardzo łatwo doprowadzić do sytuacji, w której:
+After years of using multiple Google Calendars (primary, shared family, work, imported `.ics` feeds, and third-party integrations such as Todoist, Copilot, or Outlook), it is very easy to end up with:
 
-1. **Skrzynka Gmail jest codziennie zalewana mailami z Google Calendar**, a telefon bombarduje niechcianymi powiadomieniami push/popup (`Notification`).
-2. **Dziesiątki lub setki wydarzeń cyklicznych** (urodziny, święta, badania, zajęcia dzieci, opłaty) mają zapisane na stałe własne reguły przypomnień (`overrides`) — zmiana domyślnych ustawień kalendarza w przeglądarce **nie usuwa** już zapisanych przypomnień z istniejących wydarzeń.
-3. **Interfejs Google Calendar nie posiada przycisku „Usuń powiadomienia ze wszystkich wydarzeń”** — ręczne otwieranie, edytowanie i zapisywanie 80+ serii cyklicznych zajęłoby godziny i łatwo byłoby pominąć pojedyncze wyjątki lub serie o rzadkim interwale (np. co 2 lub 5 lat).
-4. **Proste skrypty często zatrzymują się na 6-minutowym limicie Apps Script**, ponieważ marnują czas na edycję tysięcy historycznych wydarzeń sprzed wielu lat, zanim zdążą dotrzeć do aktywnych wydarzeń cyklicznych.
+1. **Daily inbox clutter in Gmail from Google Calendar emails**, paired with constant unwanted phone/desktop popup (`Notification`) alerts.
+2. **Dozens or hundreds of recurring series** (birthdays, holidays, medical checkups, kids' activities, bills) with hardcoded per-event reminder rules (`overrides`) — changing a calendar's default notification settings in the web UI **does not remove** reminders already saved on existing events.
+3. **No native "Remove all notifications" bulk action in the Google Calendar UI** — manually opening, editing, and saving 80+ recurring series takes hours and makes it easy to miss modified exception instances or multi-year events (e.g., every 2 or 5 years).
+4. **Simple scripts hitting Apps Script's 6-minute execution limit**, because they spend the entire runtime updating thousands of past single events from previous years before ever reaching active recurring series.
 
-**Rozwiązanie:** ten skrypt korzysta z oficjalnego **Google Calendar API v3** (`singleEvents: false` + priorytetowe kolejki) i rozwiązuje wszystkie 4 problemy za jednym uruchomieniem — bez instalowania żadnego oprogramowania na komputerze i bez przekazywania danych osobom trzecim.
-
----
-
-## Co dokładnie robi skrypt
-
-Skrypt wykonuje pracę w dwóch logicznych fazach z zachowaniem priorytetów i pełnego bezpieczeństwa:
-
-### Faza 1: Domyślne powiadomienia wszystkich kalendarzy (`CalendarList.patch`)
-* Przechodzi przez **wszystkie kalendarze** obecne na Twojej liście w Google Calendar — również kalendarze współdzielone oraz kalendarze tylko do odczytu / zaimportowane (np. kalendarz firmowy podpięty po linku ICS).
-* W trybie domyślnym (`REMOVE_MODE: 'ALL'`) ustawia **`defaultReminders: []`** (brak domyślnych powiadomień) dla każdego kalendarza. W trybie `'EMAIL_ONLY'` usuwa z ustawień domyślnych wyłącznie pozycje `email`, zachowując `popup`.
-* Dzięki temu **nowo dodawane wydarzenia czasowe** oraz istniejące wydarzenia dziedziczące ustawienia kalendarza (`useDefault: true`) przestają wysyłać jakiekolwiek powiadomienia.
-* Opcjonalnie (`CLEAR_ACTIVITY_EMAIL_NOTIFICATIONS: true`) potrafi również wyłączyć maile z sekcji *Inne powiadomienia* (*New events / Changed events / Cancelled events / Event responses*).
-
-### Faza 2: Czyszczenie wydarzeń w 3 kolejkach priorytetowych (`Events.list` + `Events.patch`)
-Dla każdego kalendarza, w którym masz uprawnienia zapisu (`owner` lub `writer`), skrypt pobiera listę z parametrem `singleEvents: false` (dzięki czemu widzi bezpośrednio definicje całych serii cyklicznych niezależnie od tego, czy powtarzają się co tydzień, co rok czy co 5 lat) i dzieli wydarzenia wymagające czyszczenia na **3 priorytety**:
-
-1. **ETAP 1 (najwyższy priorytet) — Wszystkie wydarzenia cykliczne:**
-   * serie główne (`recurrence`),
-   * zmodyfikowane pojedyncze wystąpienia wyjątków (`recurringEventId`).
-2. **ETAP 2 — Wszystkie przyszłe wydarzenia pojedyncze:**
-   * wydarzenia niecykliczne kończące się **dzisiaj lub w przyszłości** (`end >= dzisiaj`).
-3. **ETAP 3 (domyślnie wyłączony: `CLEAN_PAST_SINGLE_EVENTS: false`) — Archiwalne wydarzenia pojedyncze:**
-   * stare, już zakończone wydarzenia pojedyncze sprzed dzisiejszej daty — domyślnie pomijane, ponieważ nigdy więcej nie wyślą żadnego powiadomienia, a ich czyszczenie na wieloletnich kalendarzach niepotrzebnie zużywa 6-minutowy limit czasu Google Apps Script.
-
-Dla każdego zakwalifikowanego wydarzenia skrypt wysyła precyzyjne żądanie `Calendar.Events.patch`:
-* ustawia `{ reminders: { useDefault: false, overrides: [] } }` (w trybie `'ALL'`) lub zachowuje wyłącznie powiadomienia nie-emailowe (w trybie `'EMAIL_ONLY'`),
-* przekazuje parametr **`sendUpdates: 'none'`** — Google Calendar **nie wysyła nikomu żadnych maili** o aktualizacji wydarzenia.
-
-### Bezpieczeństwo, prywatność i mechanizmy ochronne
-* **Współdzielone kalendarze (np. rodzinne) są w 100% bezpieczne:** w Google Calendar API pola `reminders` i `defaultReminders` są **ściśle prywatne dla zalogowanego użytkownika**. Usunięcie powiadomień na Twoim koncie **nie usuwa ani nie zmienia** powiadomień innych osób korzystających z tego samego współdzielonego kalendarza.
-* **Bezpieczny tryb podglądu (`previewCalendarNotifications`):** osobna funkcja, która wykonuje pełny skan i wypisuje w Dzienniku wykonania listę planowanych zmian bez wykonania ani jednego zapisu.
-* **Ochrona przed limitem 6 minut Apps Script (`4,5 min`):** jeśli masz tysiące wydarzeń do aktualizacji (np. po włączeniu czyszczenia historii), skrypt zatrzyma się bezpiecznie po 4,5 minuty i wypisze komunikat. Ponieważ już wyczyszczone wpisy są automatycznie pomijane, wystarczy kliknąć **Uruchom** ponownie — skrypt jest w **100% idempotentny**.
-* **Automatyczne ponawianie przy limitach API:** przy błędach `403 / 429 / Rate Limit` skrypt wykonuje do 3 prób z rosnącym opóźnieniem.
+**Solution:** This script uses the official **Google Calendar API v3** (`singleEvents: false` + prioritized execution queues) to solve all four problems in a single run — with zero local software to install and without sharing your calendar data with any third party.
 
 ---
 
-## Dostępne funkcje i konfiguracja (`CONFIG`)
+## What the Script Does in Detail
 
-### Funkcje do uruchomienia z paska narzędzi Apps Script
+The script executes in two structured phases with strict prioritization and built-in safety guards:
 
-| Funkcja | Działanie |
+### Phase 1: Reset Default Reminders on All Calendars (`CalendarList.patch`)
+* Iterates through **every calendar** on your Google Calendar list — including shared calendars and read-only / imported calendars (such as external ICS feeds).
+* In default mode (`REMOVE_MODE: 'ALL'`), sets **`defaultReminders: []`** (no default notifications) on every calendar. In `'EMAIL_ONLY'` mode, strips only `email` entries while preserving `popup` defaults.
+* Newly created timed events — as well as existing timed events inheriting calendar defaults (`useDefault: true`) — immediately stop triggering alerts.
+* Optionally (`CLEAR_ACTIVITY_EMAIL_NOTIFICATIONS: true`), also disables calendar activity emails (*Other notifications*: New events, Changed events, Cancelled events, Event responses).
+
+### Phase 2: Clean Events via 3 Priority Queues (`Events.list` + `Events.patch`)
+For every calendar where you have write permissions (`owner` or `writer`), the script lists events with `singleEvents: false` (returning recurring series definitions directly regardless of whether they repeat weekly, yearly, or every 5 years) and classifies events needing cleanup into **3 priority stages**:
+
+1. **STAGE 1 (Highest Priority) — All Recurring Events:**
+   * recurring master series (`recurrence`),
+   * modified exception instances (`recurringEventId`).
+2. **STAGE 2 — All Upcoming Single Events:**
+   * non-recurring events ending **today or in the future** (`end >= today`).
+3. **STAGE 3 (Disabled by Default: `CLEAN_PAST_SINGLE_EVENTS: false`) — Past Single Events:**
+   * historical, already-finished single events before today — skipped by default because they will never fire another notification and cleaning thousands of archived entries wastes Apps Script's 6-minute execution budget.
+
+For every matched event, the script sends a targeted `Calendar.Events.patch` request:
+* sets `{ reminders: { useDefault: false, overrides: [] } }` (in `'ALL'` mode) or keeps only non-email reminders (in `'EMAIL_ONLY'` mode),
+* passes **`sendUpdates: 'none'`** — Google Calendar **never sends update emails** to any guests or calendar members.
+
+### Safety, Privacy & Reliability Mechanisms
+* **100% Safe on Shared Calendars (e.g., Family or Team Calendars):** In the Google Calendar API, `reminders` and `defaultReminders` are **strictly private to the authenticated user**. Removing notifications on your account **does not alter or delete** anyone else's notifications on the same shared calendar.
+* **Dedicated Dry-Run Preview (`previewCalendarNotifications`):** Separate entry-point function that performs a full scan and logs every planned calendar and event update without writing a single change.
+* **6-Minute Execution Limit Guard (`4.5 min`):** If a calendar contains thousands of items to update (e.g., when historical cleanup is enabled), the script stops gracefully at 4.5 minutes and logs a resume notice. Already-cleaned events are automatically skipped, making re-runs **100% idempotent**.
+* **Automatic Rate-Limit Retry:** Retries up to 3 times with backoff on `403 / 429 / Rate Limit` API responses.
+
+---
+
+## Available Functions & Configuration (`CONFIG`)
+
+### Entry-Point Functions (Apps Script Toolbar Dropdown)
+
+| Function | Behavior |
 |---|---|
-| **`previewCalendarNotifications`** | **Krok 1 — Bezpieczny podgląd (`DRY-RUN`).** Skanuje wszystkie kalendarze i wypisuje w logu dokładną liczbę oraz nazwy wydarzeń i kalendarzy do zmiany. **Nic nie zapisuje.** |
-| **`removeAllCalendarNotifications`** | **Krok 2 — Właściwe czyszczenie.** Zapisuje zmiany na koncie zgodnie z ustawieniami w `CONFIG`. |
+| **`previewCalendarNotifications`** | **Step 1 — Safe Dry-Run Preview.** Scans all calendars and logs the exact counts and titles of calendars/events that would be updated. **Makes zero changes.** |
+| **`removeAllCalendarNotifications`** | **Step 2 — Live Cleanup.** Applies all changes according to the `CONFIG` settings. |
 
-### Parametry konfiguracyjne na początku pliku [`Google-Calendar-Notifications-Cleaner.js`](Google-Calendar-Notifications-Cleaner.js)
+### Configuration Options at the Top of [`Google-Calendar-Notifications-Cleaner.js`](Google-Calendar-Notifications-Cleaner.js)
 
-| Parametr `CONFIG` | Domyślnie | Opis |
+| `CONFIG` Option | Default | Description |
 |---|---|---|
-| `REMOVE_MODE` | `'ALL'` | `'ALL'` = usuwa **wszystkie** powiadomienia (`email` + `popup`/Notification).<br>`'EMAIL_ONLY'` = usuwa **wyłącznie** `email` (zostawia `popup`). |
-| `CLEAR_ALL_CALENDAR_DEFAULTS` | `true` | `true` = zeruje domyślne powiadomienia (`defaultReminders`) na wszystkich kalendarzach (również `reader`/importowanych). |
-| `CLEAR_ACTIVITY_EMAIL_NOTIFICATIONS` | `false` | `true` = wyłącza dodatkowo maile o zmianach/aktywności w kalendarzu (*New/Changed/Cancelled events*, *Responses*). |
-| `ONLY_RECURRING_EVENTS` | `false` | `false` = czyści wydarzenia cykliczne **oraz** pojedyncze.<br>`true` = czyści **wyłącznie** wydarzenia cykliczne. |
-| `CLEAN_PAST_SINGLE_EVENTS` | `false` | `false` = pomija historyczne pojedyncze sprzed dzisiaj (szybkie wykonanie).<br>`true` = czyści również archiwum pojedynczych wydarzeń. |
-| `FORCE_DETACH_USE_DEFAULT` | `false` | `false` = przy wyzerowanych domyślnych kalendarza nie robi zbędnych zapisów dla czasowych zdarzeń `useDefault: true` (całodniowe są odpinane zawsze).<br>`true` = ręcznie odpina każde `useDefault: true`. |
+| `REMOVE_MODE` | `'ALL'` | `'ALL'` = removes **all** notifications (`email` + `popup`/Notification).<br>`'EMAIL_ONLY'` = removes **only** `email` reminders (preserves `popup`). |
+| `CLEAR_ALL_CALENDAR_DEFAULTS` | `true` | `true` = clears default reminders (`defaultReminders`) on all calendars (including `reader` / imported calendars). |
+| `CLEAR_ACTIVITY_EMAIL_NOTIFICATIONS` | `false` | `true` = also disables activity emails (*New / Changed / Cancelled events*, *Event responses*). |
+| `ONLY_RECURRING_EVENTS` | `false` | `false` = cleans both recurring **and** single events.<br>`true` = cleans **only** recurring events. |
+| `CLEAN_PAST_SINGLE_EVENTS` | `false` | `false` = skips already-finished single events before today (fast execution).<br>`true` = also cleans historical single events. |
+| `FORCE_DETACH_USE_DEFAULT` | `false` | `false` = skips redundant writes on timed `useDefault: true` events when calendar defaults are already cleared (all-day `useDefault: true` events are always detached).<br>`true` = explicitly writes `useDefault: false, overrides: []` on every `useDefault: true` event. |
 
 ---
 
-## Wstęp: jak utworzyć projekt w Google Apps Script i uruchomić skrypt (krok po kroku)
+## Getting Started: Setting Up a New Google Apps Script Project (Step-by-Step)
 
-Nie potrzebujesz żadnego programu na komputerze — wszystko konfigurujesz bezpośrednio w przeglądarce na swoim koncie Google (czas: **ok. 2–3 minuty**).
+No local installation or CLI tooling is required — everything runs directly in your browser under your Google account (takes **~2–3 minutes**).
 
-### Krok 1: Utwórz nowy projekt w Google Apps Script
-1. Otwórz stronę **[script.google.com](https://script.google.com/)** i upewnij się w prawym górnym rogu, że jesteś zalogowany na **właściwe konto Google** (to samo, na którym masz kalendarze).
-2. Kliknij niebieski przycisk **`+ Nowy projekt`** (*New project*) w lewym górnym rogu.
-3. Kliknij tytuł **`Projekt bez nazwy`** (*Untitled project*) na górze ekranu i nadaj mu czytelną nazwę, np. **`Google Calendar Notifications Cleaner`**, po czym kliknij **Zmień nazwę**.
+### Step 1: Create a New Google Apps Script Project
+1. Go to **[script.google.com](https://script.google.com/)** and verify in the top-right corner that you are signed into the **correct Google account** (the one owning your calendars).
+2. Click the blue **`+ New project`** button in the top-left corner.
+3. Click **`Untitled project`** at the top, rename it to **`Google Calendar Notifications Cleaner`**, and click **Rename**.
 
-### Krok 2: Wklej kod skryptu
-1. W edytorze zobaczysz otwarty plik `Kod.gs` z pustą funkcją `function myFunction() {}`.
-2. Zaznacz cały ten domyślny tekst (`Ctrl + A`) i **usuń go**.
-3. Otwórz plik [`Google-Calendar-Notifications-Cleaner.js`](Google-Calendar-Notifications-Cleaner.js) z tego repozytorium, skopiuj całą jego zawartość i wklej do `Kod.gs`.
-4. Zapisz plik skrótem **`Ctrl + S`** (lub kliknij ikonę dyskietki na górnym pasku).
+### Step 2: Paste the Script Code
+1. In the editor, you will see `Code.gs` containing an empty `function myFunction() {}`.
+2. Select all (`Ctrl + A`) and **delete** the placeholder code.
+3. Open [`Google-Calendar-Notifications-Cleaner.js`](Google-Calendar-Notifications-Cleaner.js) from this repository, copy its full contents, and paste it into `Code.gs`.
+4. Save the project with **`Ctrl + S`** (or click the Save icon in the toolbar).
 
-### Krok 3: Włącz usługę Google Calendar API (v3) — wymagane!
-Skrypt używa zaawansowanego **Google Calendar API v3**, ponieważ standardowe `CalendarApp` w Apps Script nie pozwala zarządzać `defaultReminders` ani czyścić wszystkich reguł z pełną kontrolą `sendUpdates: 'none'`. Wybierz **jedną** z dwóch metod (metoda A jest najszybsza):
+### Step 3: Enable the Google Calendar API (v3) Service — Required!
+This script requires the Advanced **Google Calendar API v3** service because the basic built-in `CalendarApp` service cannot clear `defaultReminders` or patch reminders with `sendUpdates: 'none'`. Use **either** method below (Method A is the fastest):
 
-* **Metoda A (klikana — zalecana):**
-  1. W lewym panelu bocznym znajdź sekcję **Usługi** (*Services*) i kliknij znak **`+`** obok niej.
-  2. Na liście znajdź i kliknij **Google Calendar API**.
-  3. Upewnij się, że pole **Wersja** to `v3`, a **Identyfikator** to dokładnie **`Calendar`** (z dużej litery).
-  4. Kliknij niebieski przycisk **Dodaj** (*Add*). Na lewym pasku pod *Usługi* pojawi się wpis `Calendar`.
-* **Metoda B (przez plik manifestu `appsscript.json`):**
-  1. W lewym panelu wejdź w **⚙️ Ustawienia projektu** (*Project Settings*) i zaznacz pole **Pokaż plik manifestu „appsscript.json” w edytorze**.
-  2. Wróć do **Edytora** (`</>`), otwórz plik `appsscript.json`, zastąp jego zawartość plikiem [`appsscript.json`](appsscript.json) z tego repozytorium i zapisz (`Ctrl + S`).
+* **Method A (via Editor UI — Recommended):**
+  1. In the left sidebar, locate **Services** and click the **`+`** icon next to it.
+  2. Scroll down and select **Google Calendar API**.
+  3. Confirm that **Version** is `v3` and **Identifier** is exactly **`Calendar`** (capital `C`).
+  4. Click **Add**. `Calendar` will now appear under **Services** in the left sidebar.
+* **Method B (via `appsscript.json` Manifest):**
+  1. In the left sidebar, open **⚙️ Project Settings** and enable **Show "appsscript.json" manifest file in editor**.
+  2. Return to the **Editor** (`</>`), open `appsscript.json`, replace its contents with [`appsscript.json`](appsscript.json) from this repository, and save (`Ctrl + S`).
 
-### Krok 4: Sprawdź konfigurację w `CONFIG` (opcjonalnie)
-Na górze wklejonego pliku `Kod.gs` znajdziesz obiekt `const CONFIG = { ... }`:
-* Domyślne ustawienia usuwają **wszystkie powiadomienia** (`email` + `popup`/Notification) ze wszystkich wydarzeń cyklicznych i przyszłych pojedynczych oraz ustawiają **brak domyślnych powiadomień** dla wszystkich kalendarzy.
-* Jeśli chcesz usunąć **wyłącznie maile** (zostawiając `popup`), zmień `REMOVE_MODE: 'EMAIL_ONLY'`.
-* Jeśli chcesz dodatkowo wyłączyć maile o zmianach/dodaniu wydarzeń w kalendarzu, zmień `CLEAR_ACTIVITY_EMAIL_NOTIFICATIONS: true`.
-* Po każdej zmianie zapisz plik (`Ctrl + S`).
+### Step 4: Review `CONFIG` Options (Optional)
+At the top of `Code.gs`, adjust `const CONFIG = { ... }` if needed:
+* Out of the box, the script removes **all notifications** (`email` + `popup`/Notification) from all recurring series and upcoming single events, and sets **no default notifications** on every calendar.
+* To strip **email notifications only** (keeping `popup` alerts), set `REMOVE_MODE: 'EMAIL_ONLY'`.
+* To also turn off calendar activity emails (*New/Changed/Cancelled events*), set `CLEAR_ACTIVITY_EMAIL_NOTIFICATIONS: true`.
+* Press **`Ctrl + S`** after any edit.
 
-### Krok 5: Pierwsze uruchomienie — bezpieczny podgląd (`previewCalendarNotifications`) i autoryzacja
-1. Na górnym pasku edytora (obok przycisków *Uruchom* / *Debuguj*) rozwiń listę wyboru funkcji i wybierz **`previewCalendarNotifications`**.
-2. Kliknij **▶ Uruchom** (*Run*).
-3. **Przy pierwszym uruchomieniu Google poprosi o autoryzację Twojego własnego skryptu:**
-   * Kliknij **Przejrzyj uprawnienia** (*Review permissions*).
-   * Wybierz swoje konto Google.
-   * Zobaczysz ekran ostrzegawczy **„Google nie zweryfikowało tej aplikacji”** (*Google hasn't verified this app*) — to normalne dla prywatnych skryptów tworzonych na własnym koncie.
-   * Kliknij mały link **Zaawansowane** (*Advanced*) w lewym dolnym rogu, a następnie **Przejdź do: Google Calendar Notifications Cleaner (niebezpieczne)** (*Go to ... (unsafe)*).
-   * Kliknij **Zezwól** (*Allow*), aby przyznać skryptowi dostęp do Twoich kalendarzy.
-4. Na dole ekranu otworzy się **Dziennik wykonania** (*Execution log*). Zobaczysz w nim:
-   * listę kalendarzy, którym zostaną wyzerowane `defaultReminders`,
-   * podsumowanie kolejek (`ETAP 1 (cykliczne)`, `ETAP 2 (przyszłe pojedyncze)`),
-   * pełną listę wydarzeń oznaczonych jako `[DRY-RUN]` (żadne zmiany nie zostały jeszcze zapisane).
+### Step 5: First Run — Safe Preview (`previewCalendarNotifications`) & Authorization
+1. In the top toolbar (next to *Run* / *Debug*), open the function selector dropdown and choose **`previewCalendarNotifications`**.
+2. Click **▶ Run**.
+3. **On your first run, Google will ask you to authorize your own script:**
+   * Click **Review permissions**.
+   * Choose your Google account.
+   * You will see **"Google hasn't verified this app"** — this is completely expected for private scripts you create in your own account.
+   * Click **Advanced** in the bottom-left corner, then click **Go to Google Calendar Notifications Cleaner (unsafe)**.
+   * Click **Allow** to grant your script access to your Google Calendars.
+4. The **Execution log** panel at the bottom will display:
+   * every calendar whose `defaultReminders` will be cleared,
+   * queue counts (`STAGE 1` recurring vs. `STAGE 2` upcoming single),
+   * the full list of events prefixed with `[DRY-RUN]` (nothing has been modified yet).
 
-### Krok 6: Właściwe uruchomienie czyszczenia (`removeAllCalendarNotifications`)
-1. Jeśli podgląd w Dzienniku wykonania wygląda poprawnie, na górnym pasku zmień wybraną funkcję z `previewCalendarNotifications` na **`removeAllCalendarNotifications`**.
-2. Kliknij **▶ Uruchom** (*Run*).
-3. Poczekaj ok. **15–40 sekund** do pojawienia się podsumowania `KONIEC (ZAPISANO)` w Dzienniku wykonania.
-4. *(Jeśli zobaczysz na końcu komunikat o osiągnięciu bezpiecznego limitu 4,5 min — np. gdy włączyłeś czyszczenie starej historii — po prostu kliknij **▶ Uruchom** jeszcze raz; skrypt pominie już wyczyszczone wpisy i dokończy resztę).*
-5. Odśwież kartę **Google Calendar** w przeglądarce (`F5`) — otwórz dowolne wcześniej oznaczone wydarzenie i sprawdź, że sekcja powiadomień zniknęła.
+### Step 6: Execute the Cleanup (`removeAllCalendarNotifications`)
+1. Once the preview looks good, switch the function selector in the top toolbar from `previewCalendarNotifications` to **`removeAllCalendarNotifications`**.
+2. Click **▶ Run**.
+3. Wait **~15–40 seconds** until the Execution log prints the final summary (`KONIEC (ZAPISANO)`).
+4. *(If the log reports reaching the 4.5-minute safety limit — e.g., when cleaning thousands of historical single events — simply click **▶ Run** again; already-cleaned items are skipped automatically).*
+5. Refresh your **Google Calendar** browser tab (`F5`) and inspect any previously noisy event to confirm all notifications are gone.
 
-### Krok 7: Jednorazowa ręczna weryfikacja dla NOWYCH wydarzeń całodniowych (ograniczenie Google API)
-Google Calendar w interfejsie WWW posiada dwa osobne pola domyślnych powiadomień:
-* **Powiadomienia o wydarzeniach** (*Event notifications*) — dla wydarzeń z określoną godziną → **wyzerowane w 100% przez skrypt**.
-* **Powiadomienia o wydarzeniach całodniowych** (*All-day event notifications*) → Google **nie udostępnia** tego ustawienia w żadnym publicznym API.
+### Step 7: One-Time Manual Check for NEW All-Day Events (Google API Limitation)
+The Google Calendar web UI maintains two separate default reminder sections per calendar:
+* **Event notifications** (timed events) → **100% cleared by this script**.
+* **All-day event notifications** → Google **does not expose** this setting in any public API.
 
-Wszystkie **istniejące** wydarzenia całodniowe (cykliczne i pojedyncze) zostały już wyczyszczone przez skrypt. Aby jednak **nowo tworzone w przyszłości** wydarzenia całodniowe również nie dostawały automatycznych powiadomień, wykonaj raz tę krótką czynność ręcznie:
-1. Otwórz [calendar.google.com](https://calendar.google.com/) → kliknij ikonę koła zębatego **⚙️ → Ustawienia** (*Settings*).
-2. W lewym menu kliknij kolejno swoje kalendarze w sekcji **Ustawienia moich kalendarzy** (zwłaszcza główny i współdzielony).
-3. Znajdź sekcję **Powiadomienia o wydarzeniach całodniowych** (*All-day event notifications*) i usuń wszystkie widoczne wpisy przyciskiem **`×`**.
+All **existing** all-day events (recurring and upcoming single) are already cleaned by this script. To ensure **future newly created** all-day events also start with zero notifications, do this quick one-time check in the web UI:
+1. Open [calendar.google.com](https://calendar.google.com/) → click **⚙️ Settings**.
+2. In the left sidebar under **Settings for my calendars**, select each of your calendars (especially your primary and shared calendars).
+3. Under **All-day event notifications**, click **`×`** next to any remaining rows.
 
 ---
 
-## Rozwiązywanie problemów (Troubleshooting)
+## Troubleshooting
 
-| Objawy / komunikat | Przyczyna i rozwiązanie |
+| Issue / Error Message | Cause & Fix |
 |---|---|
-| `Brak włączonej usługi Google Calendar API!` lub `ReferenceError: Calendar is not defined` | Nie dodano usługi zaawansowanej. Wykonaj **Krok 3** (Usługi `+` → *Google Calendar API* → identyfikator `Calendar` → *Dodaj*). |
-| Po uruchomieniu nadal widać powiadomienia na części wydarzeń | Sprawdź dwie rzeczy: (1) czy uruchomiłeś **`removeAllCalendarNotifications`**, a nie `previewCalendarNotifications` (`DRY-RUN`), (2) czy w Dzienniku wykonania pojawił się komunikat o limicie 4,5 min — jeśli tak, kliknij **Uruchom** ponownie. |
-| W przeglądarce nadal widać stare przypomnienie mimo komunikatu `PATCH` | Odśwież kartę Google Calendar (`F5` / `Ctrl + R`) — interfejs webowy Google Calendar potrafi agresywnie buforować szczegóły otwartych wydarzeń. |
-| Czy skrypt usunął powiadomienia mojej żonie/współpracownikowi na kalendarzu współdzielonym? | **Nie.** W Google Calendar API przypomnienia (`reminders` i `defaultReminders`) są zapisywane osobno dla każdego użytkownika. |
+| `Brak włączonej usługi Google Calendar API!` or `ReferenceError: Calendar is not defined` | The Advanced Calendar service was not added. Complete **Step 3** (*Services `+` → Google Calendar API → Identifier `Calendar` → Add*). |
+| Some events still show notifications after running | Check two things: (1) make sure you ran **`removeAllCalendarNotifications`** rather than `previewCalendarNotifications` (`DRY-RUN`), and (2) check the Execution log for the 4.5-minute timeout notice — if shown, click **Run** once more to finish the remaining items. |
+| Browser still shows old notifications despite `PATCH` logs | Hard-refresh the Google Calendar tab (`F5` / `Ctrl + R`) — the web UI aggressively caches open event popups. |
+| Will this delete notifications for my spouse/colleagues on a shared calendar? | **No.** In the Google Calendar API, `reminders` and `defaultReminders` are private per authenticated user. |
 
 ---
 
-## Autor i wersja
+## Author & Version
 
-* **Autor:** Roman Pindela (`roman.pindela@gmail.com`)
+* **Author:** Roman Pindela (`roman.pindela@gmail.com`)
 * **GitHub:** [@romanpindela](https://github.com/romanpindela)
-* **Wersja:** 2.0.0
-* **Licencja:** MIT
+* **Version:** 2.0.0
+* **License:** MIT
