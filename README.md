@@ -4,6 +4,7 @@
 [![n8n](https://img.shields.io/badge/n8n-Workflow%20Automation%20%2B%20Sandbox-EA4B71.svg)](https://n8n.io/)
 [![Docker](https://img.shields.io/badge/Docker-Self--Hosted-2496ED.svg)](https://www.docker.com/)
 [![Google Apps Script](https://img.shields.io/badge/Google%20Apps%20Script-V8-4285F4.svg)](https://developers.google.com/apps-script)
+[![Google Antigravity](https://img.shields.io/badge/Google%20Antigravity-Skills%20%26%20Automation-34A853.svg)](https://antigravity.google/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/licenses/MIT)
 
 A collection of enterprise-grade workflow automation scripts, self-hosted container deployment tools, and cloud integrations engineered by **Roman Pindela**. This repository spans **n8n Docker & Sandbox infrastructure automation** and **Google Workspace (Google Apps Script)** business process automation.
@@ -25,6 +26,8 @@ Automation/
 │   ├── Migawka wydarzeń/                      # AI-powered regional & global event digest
 │   ├── Rejestr badań okresowych/              # Medical checkup tracking & Calendar reminders
 │   └── Rejestr Płatności i przelewów/         # Automated invoice & bank transfer registry
+├── Google Antigravity/                        # Google Antigravity AI agent skills & backup/migration automations
+│   └── project-migration-backup/              # Complete project + Antigravity session context migration pack (.zip)
 └── README.md                                  # Main repository documentation
 ```
 
@@ -66,6 +69,12 @@ Automation/
 * [**Migawka wydarzeń**](Google%20Apps%20Script/Migawka%20wydarze%C5%84/README.md) — Automated event and news aggregation system integrating Google Sheets, Google Sites, and Gmail newsletters.
 * [**Rejestr badań okresowych**](Google%20Apps%20Script/Rejestr%20bada%C5%84%20okresowych/README.md) — Monitors periodic medical examination dates in Google Sheets and synchronizes reminders with Google Calendar.
 * [**Rejestr Płatności i przelewów**](Google%20Apps%20Script/Rejestr%20P%C5%82atno%C5%9Bci%20i%20przelew%C3%B3w/README.md) — Parses incoming payment emails, registers transactions in Google Sheets, and schedules payment deadlines in Google Calendar.
+
+---
+
+### 3. Google Antigravity Skills & Automations (`/Google Antigravity`)
+
+* [**project-migration-backup**](Google%20Antigravity/project-migration-backup/README.md) — Interactive Google Antigravity skill and PowerShell 5.1 automation script that backs up a project together with its Antigravity session context (`.gemini/antigravity/brain`, `conversations`, local `.agent`/`.agents`/`.gemini` rules), generates `HANDOFF_CONTEXT.md`, and packs everything into a clean `.zip` archive (defaulting to `C:\dane\BACKUP\<YYYY-MM-DD_HH-mm>_<project>-antigravity.zip`, excluding cache directories like `node_modules` and `.venv`).
 
 ---
 
