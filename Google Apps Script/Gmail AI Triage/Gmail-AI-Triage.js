@@ -2617,9 +2617,9 @@ function doGet(e) {
         });
         snapshot = removeThreadsFromSnapshot_(runId, selectedIds, snapshot);
         noticeHtml +=
-          '<div class="alert alert-ok">Wyrzucono z tego i kolejnych raportów triage (etykieta <code>' +
+          '<div class="alert alert-ok">Zarchiwizowano i usunięto z tego oraz kolejnych raportów (etykieta <code>' +
           escapeHtml_(CONFIG.LABELS.DISMISSED) +
-          '</code>, archiwum): <strong>' +
+          '</code>): <strong>' +
           dismissed +
           '</strong>' +
           (failed > 0 ? ' (błędy: ' + failed + ')' : '') +
@@ -3418,7 +3418,7 @@ function renderBulkSelectBody_(webAppUrl, token, snapshot, runId, noticeHtml, do
     '<div>' +
     '<div class="eyebrow">Gmail AI Triage · Panel raportu</div>' +
     '<h2 style="margin-bottom:3px;">Wiadomości z raportu (' + escapeHtml_(snapshot.time || '') + ')</h2>' +
-    '<p class="muted" style="margin:0;">Zaznacz maile do zbiorczego przywrócenia do Inbox / blokady lub kliknij <strong>&#8617; Odpowiedz</strong>, aby otworzyć gotową odpowiedź AI.</p>' +
+    '<p class="muted" style="margin:0;">Zaznacz maile do zbiorczej archiwizacji, przywrócenia do Inbox lub blokady, albo kliknij <strong>&#8617; Odpowiedz</strong>, aby otworzyć gotową odpowiedź AI.</p>' +
     '</div>' +
     '<div style="display:flex;gap:6px;">' +
     '<button type="button" onclick="toggleAllBulk(true)" class="btn btn-sm btn-ghost">Zaznacz wszystko</button>' +
@@ -3434,7 +3434,7 @@ function renderBulkSelectBody_(webAppUrl, token, snapshot, runId, noticeHtml, do
     '<div style="position:sticky;bottom:10px;background:#ffffff;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;box-shadow:0 4px 14px rgba(15,23,42,0.12);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">' +
     '<span id="bulkCount" style="font-size:12.5px;font-weight:600;color:#334155;">Zaznaczono: 0</span>' +
     '<div style="display:flex;flex-wrap:wrap;gap:8px;">' +
-    '<button type="submit" name="op" value="dismiss_triage" title="Wyrzuć zaznaczone z tego i kolejnych raportów triage (zostają w archiwum)" class="btn btn-ghost">&#10005; Nie obsługuj</button>' +
+    '<button type="submit" name="op" value="dismiss_triage" title="Zarchiwizuj zaznaczone i usuń z tego oraz kolejnych raportów triage" class="btn btn-ghost">&#10003; Archiwizuj</button>' +
     '<button type="submit" name="op" value="restore_inbox" class="btn btn-primary">&#10515; Przywróć zaznaczone do Inbox</button>' +
     '<button type="submit" name="op" value="block_senders" class="btn btn-outline-danger">&#8856; Zablokuj nadawców</button>' +
     '</div>' +

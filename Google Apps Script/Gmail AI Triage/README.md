@@ -68,7 +68,7 @@ Po kliknięciu **`Otwórz raport i zarządzaj wiadomościami →`** otwiera się
 | **`Zaznacz wszystko` / `Odznacz`** | Zaznaczenie lub odznaczenie całej listy raportu. |
 | **Kliknięcie w temat** | **Komputer:** otwiera wątek bezpośrednio w Gmail Web (`#all/<id>`). **Telefon:** otwiera szybki, wbudowany podgląd wątku (`action=view`) z pełną treścią, załącznikami i ramką odpowiedzi AI. |
 | **`↩ Odpowiedz`** | Indywidualny przycisk przy każdym mailu z **gotową sugerowaną odpowiedzią AI**: na **telefonie** otwiera bezpośrednio zainstalowaną aplikację Gmail (`mailto:`), na **komputerze** okno pisania w Gmail Web. |
-| **`✕ Nie obsługuj`** *(dolny pasek)* | Natychmiast wyrzuca zaznaczone maile z bieżącego i wszystkich kolejnych raportów (etykieta `AI-Triage/Wykluczone`, zostają w archiwum). |
+| **`✓ Archiwizuj`** *(dolny pasek)* | Archiwizuje zaznaczone maile i usuwa je z bieżącego oraz wszystkich kolejnych raportów (etykieta `AI-Triage/Wykluczone`). |
 | **`⤓ Przywróć zaznaczone do Inbox`** *(dolny pasek)* | Przenosi zaznaczone maile do **Inbox** jako nieprzeczytane i nadaje etykietę `AI-Triage/Recznie` (trwale wyłączone z triage i auto-archiwizacji). |
 | **`⊘ Zablokuj nadawców`** *(dolny pasek)* | Zbiorczo dodaje adresy zaznaczonych nadawców do czarnej listy w **Arkuszu Google**. |
 
