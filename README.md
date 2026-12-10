@@ -1,101 +1,99 @@
-# Automation & Workflow Engineering Toolkit
+# Automation & Workflow Engineering
 
-[![PowerShell](https://img.shields.io/badge/PowerShell-5.1%20%7C%207%2B-blue.svg)](https://microsoft.com/powershell)
-[![n8n](https://img.shields.io/badge/n8n-Workflow%20Automation%20%2B%20Sandbox-EA4B71.svg)](https://n8n.io/)
-[![Docker](https://img.shields.io/badge/Docker-Self--Hosted-2496ED.svg)](https://www.docker.com/)
-[![Google Apps Script](https://img.shields.io/badge/Google%20Apps%20Script-V8-4285F4.svg)](https://developers.google.com/apps-script)
-[![Google Antigravity](https://img.shields.io/badge/Google%20Antigravity-Skills%20%26%20Automation-34A853.svg)](https://antigravity.google/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/licenses/MIT)
-
-A collection of enterprise-grade workflow automation scripts, self-hosted container deployment tools, and cloud integrations engineered by **Roman Pindela**. This repository spans **n8n Docker & Sandbox infrastructure automation** and **Google Workspace (Google Apps Script)** business process automation.
+A collection of professional automation scripts, self-hosted container deployments, AI agent bridges, and cloud workflow integrations designed to streamline infrastructure provisioning, Google Workspace operations, AI-assisted project workflows, and e-commerce listing tasks across **n8n**, **Google Apps Script**, **Google Antigravity**, **Gemini CLI**, and **Windows PowerShell**.
 
 ---
 
-## 🏛️ Repository Structure
+## 📋 Table of Contents (All Projects & Scripts)
 
-```text
-Automation/
-├── n8n/                                       # Self-hosted n8n infrastructure & workflow tools
-│   └── deploy-n8n-on-windows-docker-desktop/  # Automated WSL2 + WinGet Docker Desktop + n8n Sandbox deployment
-│       ├── assets/                            # Visual verification & execution screenshots
-│       ├── deploy-n8n-on-windows-docker-desktop.ps1 # Main PowerShell deployment & update script
-│       └── README.md                          # Technical documentation for deploy-n8n-on-windows-docker-desktop
-├── Google Apps Script/                        # Google Workspace & Cloud workflow automations
-│   ├── Gmail AI Triage/                       # AI-powered Gmail inbox triage, auto-archiving & scheduled summaries (Gemini API)
-│   ├── Google Calendar Notifications Cleaner/ # Bulk-removes event reminders (email & popup) and resets calendar default reminders (Calendar API v3)
-│   ├── Market Raport/                         # Automated financial & crypto market reporting
-│   ├── Migawka wydarzeń/                      # AI-powered regional & global event digest
-│   ├── Rejestr badań okresowych/              # Medical checkup tracking & Calendar reminders
-│   └── Rejestr Płatności i przelewów/         # Automated invoice & bank transfer registry
-├── Google Antigravity/                        # Google Antigravity AI agent skills & backup/migration automations
-│   └── project-migration-backup/              # Complete project + Antigravity session context migration pack (.zip)
-└── README.md                                  # Main repository documentation
-```
+Sorted alphabetically by project or script name.
+
+| Script / Project Name | Description | Problem Solved | Category Tag | Permissions |
+| :--- | :--- | :--- | :--- | :--- |
+| [AI-Ready Project Template](AI-Ready%20Project%20Template/README.md) | Standardized 6-zone workspace template (`AGENTS.md`, `PROJECT_CONTEXT.md`, rules, prompts, skills, workflows) for AI-assisted projects. | Eliminates ad-hoc folder layouts and context drift by enforcing read-only input zones and structured AI handoff state. | AI Workflows | User |
+| [chrome-antigravity-bridge](Google%20Antigravity/chrome-antigravity-bridge/README.md) | Local Chrome Manifest V3 extension + Node.js MCP server bridging Google Antigravity to native Chrome APIs (bookmarks, tabs, groups, history, downloads). | Gives AI agents direct, token-authenticated control over native Chrome browser state beyond standard page scraping. | Google Antigravity | User |
+| [deploy-n8n-on-windows-docker-desktop](n8n/deploy-n8n-on-windows-docker-desktop/README.md) | Provisions WSL2, installs Docker Desktop via `winget` to a custom SSD path, and deploys self-hosted n8n with the official AI Assistant Sandbox Stack. | Eliminates multi-step WSL2, Docker Desktop, Compose, mTLS secrets, and SearXNG setup when standing up local n8n stacks. | n8n / Docker | Admin |
+| [Gmail AI Triage](Google%20Apps%20Script/Gmail%20AI%20Triage/README.md) | Scheduled 2x daily Inbox Zero Gmail classifier powered by Gemini API that auto-archives messages and sends a 3-tier HTML summary digest. | Prevents inbox overload by automatically categorizing daily emails into actionable tiers with quick open/reply links. | Google Apps Script | Google Account |
+| [Google Calendar Notifications Cleaner](Google%20Apps%20Script/Google%20Calendar%20Notifications%20Cleaner/README.md) | Priority-queued Calendar API v3 utility that strips event reminders (`email` / `popup`) and resets calendar default reminders with dry-run preview. | Eliminates notification spam across recurring calendar series while safely handling Apps Script's 6-minute runtime limit. | Google Apps Script | Google Account |
+| [Install-GeminiCliEnvironment](Gemini/Install-GeminiCliEnvironment/README.md) | Installs Node.js LTS, refreshes `PATH`, deploys `@google/gemini-cli` globally, and configures PowerShell profile environment credentials. | Standardizes first-time Google Gemini CLI workstation provisioning on Windows in one automated run. | Gemini CLI | Admin |
+| [Market Raport](Google%20Apps%20Script/Market%20Raport/README.md) | Tracks real-time crypto, equity, forex, commodity, and treasury yield quotes via public APIs, archives history in Google Sheets, and emails HTML digests. | Automates daily multi-asset financial market monitoring without manual spreadsheet updates. | Google Apps Script | Google Account |
+| [Migawka wydarzeń](Google%20Apps%20Script/Migawka%20wydarze%C5%84/README.md) | AI-powered regional and global event/news aggregator integrating Google Sheets, Google Sites publishing, and Gmail newsletter subscriptions. | Automates curating, summarizing, and distributing weekly event newsletters from multiple curated sources. | Google Apps Script | Google Account |
+| [project-migration-backup](Google%20Antigravity/project-migration-backup/README.md) | Interactive Antigravity skill and PowerShell 5.1 script packaging a project with full Antigravity session context and `HANDOFF_CONTEXT.md` into a `.zip`. | Simplifies migrating active projects and AI agent conversation state cleanly between workstations. | Google Antigravity | User |
+| [Rejestr badań okresowych](Google%20Apps%20Script/Rejestr%20bada%C5%84%20okresowych/README.md) | Monitors employee/personal periodic medical checkup expiration dates in Google Sheets and synchronizes upcoming reminders to Google Calendar. | Prevents missed mandatory medical examination deadlines through automated Calendar alerts. | Google Apps Script | Google Account |
+| [Rejestr Płatności i przelewów](Google%20Apps%20Script/Rejestr%20P%C5%82atno%C5%9Bci%20i%20przelew%C3%B3w/README.md) | Parses incoming invoice/payment emails, logs bank transfer metadata into Google Sheets, and schedules payment due dates in Google Calendar. | Eliminates manual invoice tracking and missed bill payment dates by linking Gmail, Sheets, and Calendar. | Google Apps Script | Google Account |
+| [Vinted-Automation](Vinted-Automation/README.md) | Modular anti-bot-safe Vinted listing suite combining metadata generation (`catalog.json`/`csv`), persistent Chrome automation, and a Tampermonkey Copilot overlay. | Accelerates repetitive e-commerce product listing with 1-click form autofill and automated folder archiving. | E-Commerce Automation | User |
 
 ---
 
-## 🚀 Featured Scripts & Modules
+## 🚀 Key Features
 
-### 1. n8n Self-Hosted Infrastructure (`/n8n`)
+* **Self-Hosted Workflow Infrastructure:** Automated WSL2, Docker Desktop, and n8n + AI Assistant Sandbox provisioning with persistent volumes and random mTLS/API secrets.
+* **Google Workspace Cloud Automations:** Production Google Apps Script solutions connecting Gmail, Google Calendar, Google Sheets, Google Sites, and Gemini API.
+* **AI Agent & Developer Productivity:** Native Chrome MCP bridge (`chrome-antigravity-bridge`), Gemini CLI installer, Antigravity session migration backups, and a reusable AI-ready project template.
+* **Admin-Friendly Standards:** Consistent documentation in every project folder, language-independent SID elevation (`S-1-5-32-544`) for PowerShell scripts, and structured logging to `C:\Logs`.
 
-#### [**deploy-n8n-on-windows-docker-desktop**](n8n/deploy-n8n-on-windows-docker-desktop/README.md)
-* **Script:** [`n8n/deploy-n8n-on-windows-docker-desktop/deploy-n8n-on-windows-docker-desktop.ps1`](n8n/deploy-n8n-on-windows-docker-desktop/deploy-n8n-on-windows-docker-desktop.ps1)
-* **Author:** Roman Pindela (`roman.pindela@gmail.com`)
-* **Version:** 1.3.0
-* **Description:** Enterprise PowerShell automation script that provisions the **WSL2** environment (`wsl.exe --update`), downloads and installs **Docker Desktop** via **WinGet** into a dedicated SSD directory (`c:\DANE\rpindela\SSD\Docker\`), and provisions a self-hosted **n8n** instance with the complete official **n8n AI Assistant Sandbox Stack** via Docker Compose v2 ([Install using Docker Compose](https://docs.n8n.io/deploy/host-n8n/install-options/install-using-docker-compose) / [get.n8n.io](https://get.n8n.io)).
-  * **WSL2 Environment Provisioning (`wsl.exe --update`):** Automatically verifies/enables Windows Subsystem for Linux & Virtual Machine Platform features, updates the WSL2 kernel via `wsl.exe --update`, and sets WSL 2 as default (`wsl.exe --set-default-version 2`).
-  * **Custom-Path Docker Desktop Installation:** Configures Docker Desktop binaries, WSL2 virtual disk (`--wsl-default-data-root`), and Windows container storage inside `c:\DANE\rpindela\SSD\Docker\`.
-  * **Official n8n + AI Assistant Sandbox Stack:** Generates `compose.yml`, `.env` (with cryptographically random 48-hex-character mTLS and API secrets), and `searxng-settings.yml` in `c:\DANE\rpindela\SSD\Docker\n8n-stack\`, deploying `n8n`, `sandbox-certs`, `sandbox-api`, `sandbox-runner-1` (privileged Docker-in-Docker), `runners` (External Task Runners), and `searxng` while preserving the `n8n_data` persistent volume.
-  * **Detailed Progress Bars & File Upload Tracking:** Displays detailed startup parameters and multi-stage `Write-Progress` bars during WinGet download, Docker Engine startup, per-image layer pulls, and workflow `.json` file transfers (`-ImportWorkflowsPath`).
-  * **Post-Install Tool Summary:** Prints a concise reference guide after installation showing exact paths to all installed tools (`docker.exe`, `docker-compose.exe`, `Docker Desktop.exe`, Compose stack files, WSL2 storage, `n8n_data` volume, logs), live status of all Sandbox containers, and how to use them.
-  * **Standards Compliant:** Interactive help on zero parameters (`-h` / `-Help`), language-independent SID UAC auto-elevation (Polish & English Windows), input sanitization, and structured logging to `C:\Logs\<DateTime>-deploy-n8n-on-windows-docker-desktop-<Computer>-<User>.logs`.
-* **Quick Start:**
+## 🛠️ Prerequisites
+
+* **OS / Shell:** Windows 10 / 11 / Windows Server with PowerShell 5.1+ or PowerShell 7+
+* **Platform Dependencies (per project):**
+  * **n8n Stack:** Windows 10/11 with WSL2 support and `winget`
+  * **Chrome Bridge / Gemini CLI:** Node.js 20+ (LTS) and Google Chrome (Manifest V3)
+  * **Google Apps Script:** Google Account with access to [script.google.com](https://script.google.com) (and Gemini API key where required)
+* **Execution Policy:** Must allow local script execution for PowerShell tools:
   ```powershell
-  # 1. Unblock the script after downloading from GitHub
-  Unblock-File -Path .\n8n\deploy-n8n-on-windows-docker-desktop\deploy-n8n-on-windows-docker-desktop.ps1
-
-  # 2. Display interactive help & examples
-  .\n8n\deploy-n8n-on-windows-docker-desktop\deploy-n8n-on-windows-docker-desktop.ps1 -h
-
-  # 3. Install Docker Desktop to c:\DANE\rpindela\SSD\Docker\ and deploy n8n + Sandbox Stack
-  .\n8n\deploy-n8n-on-windows-docker-desktop\deploy-n8n-on-windows-docker-desktop.ps1 -Deploy -OpenBrowser
+  Set-ExecutionPolicy RemoteSigned -Scope CurrentUser
   ```
 
----
+## 📦 Getting Started
 
-### 2. Google Apps Script Automations (`/Google Apps Script`)
+1. **Clone the repository:**
+   ```bash
+   git clone https://github.com/romanpindela/Automation.git
+   cd Automation
+   ```
 
-* [**Gmail AI Triage**](Google%20Apps%20Script/Gmail%20AI%20Triage/README.md) — Scheduled 2x daily (9:00, 15:00) Inbox Zero Gmail AI classifier using Gemini API (`gemini-3.8-flash` with auto-fallback) that auto-archives all inbox emails, triages today's unprocessed messages only (skips report when none), and sends a compact 3-tier HTML table digest (*Istotne*, *Warto zobaczyć*, *Pozostałe*) with quick open/reply buttons.
-* [**Google Calendar Notifications Cleaner**](Google%20Apps%20Script/Google%20Calendar%20Notifications%20Cleaner/README.md) — Priority-queued Google Calendar API v3 utility that clears all event notifications (`email` and `popup`/Notification — or `EMAIL_ONLY`) across recurring series and future events in all writable calendars, resets `defaultReminders: []` across all calendars, includes a dedicated dry-run preview (`previewCalendarNotifications`), and handles Google Apps Script's 6-minute execution limit idempotently.
-* [**Market Raport**](Google%20Apps%20Script/Market%20Raport/README.md) — Tracks real-time prices across cryptocurrencies, equities, forex, commodities, and treasury yields using public APIs, archives rows in Google Sheets, and emails formatted HTML reports.
-* [**Migawka wydarzeń**](Google%20Apps%20Script/Migawka%20wydarze%C5%84/README.md) — Automated event and news aggregation system integrating Google Sheets, Google Sites, and Gmail newsletters.
-* [**Rejestr badań okresowych**](Google%20Apps%20Script/Rejestr%20bada%C5%84%20okresowych/README.md) — Monitors periodic medical examination dates in Google Sheets and synchronizes reminders with Google Calendar.
-* [**Rejestr Płatności i przelewów**](Google%20Apps%20Script/Rejestr%20P%C5%82atno%C5%9Bci%20i%20przelew%C3%B3w/README.md) — Parses incoming payment emails, registers transactions in Google Sheets, and schedules payment deadlines in Google Calendar.
-
----
-
-### 3. Google Antigravity Skills & Automations (`/Google Antigravity`)
-
-* [**project-migration-backup**](Google%20Antigravity/project-migration-backup/README.md) — Interactive Google Antigravity skill and PowerShell 5.1 automation script that backs up a project together with its Antigravity session context (`.gemini/antigravity/brain`, `conversations`, local `.agent`/`.agents`/`.gemini` rules), generates `HANDOFF_CONTEXT.md`, and packs everything into a clean `.zip` archive (defaulting to `C:\dane\BACKUP\<YYYY-MM-DD_HH-mm>_<project>-antigravity.zip`, excluding cache directories like `node_modules` and `.venv`).
-
----
-
-## 🛡️ Security & PowerShell Standards
-
-All PowerShell scripts in this repository adhere to strict quality and security standards:
-1. **Unblock Downloaded Scripts:**
+2. **Unblock downloaded PowerShell scripts if needed:**
    ```powershell
    Get-ChildItem -Path . -Filter *.ps1 -Recurse | Unblock-File
    ```
-2. **Zero-Parameter Help Menu:** Running any `.ps1` script without parameters or with `-h` / `-Help` displays full usage instructions without making system changes.
-3. **Language-Independent UAC Auto-Elevation:** Administrator checks use Windows well-known SID `S-1-5-32-544` (`BuiltInAdministratorsSid`), supporting both Polish (`Administratorzy`) and English (`Administrators`) OS locales.
-4. **Centralized Audit Logging:** Execution logs are saved automatically to `C:\Logs\<DateTime>-<ScriptName>-<ComputerName>-<UserName>.logs`.
 
 ---
 
-## 👨‍💻 Author & Contact
+## ⚙️ Featured Scripts & Tools
 
-* **Author:** Roman Pindela
-* **Email:** [roman.pindela@gmail.com](mailto:roman.pindela@gmail.com)
-* **GitHub:** [https://github.com/romanpindela](https://github.com/romanpindela)
-* **License:** MIT
+### [deploy-n8n-on-windows-docker-desktop](n8n/deploy-n8n-on-windows-docker-desktop/README.md)
+* **Script:** [`deploy-n8n-on-windows-docker-desktop.ps1`](n8n/deploy-n8n-on-windows-docker-desktop/deploy-n8n-on-windows-docker-desktop.ps1)
+* **Author:** Roman Pindela (`roman.pindela@gmail.com`)
+* **Description:** End-to-end PowerShell installer that provisions WSL2, installs Docker Desktop via `winget` to a custom SSD directory, and deploys n8n together with the official AI Assistant Sandbox Stack (`sandbox-api`, `sandbox-runner-1`, `runners`, `searxng`).
+* **Quick Example:**
+  ```powershell
+  .\n8n\deploy-n8n-on-windows-docker-desktop\deploy-n8n-on-windows-docker-desktop.ps1 -Deploy -OpenBrowser
+  ```
+
+### [chrome-antigravity-bridge](Google%20Antigravity/chrome-antigravity-bridge/README.md)
+* **Script:** [`Manage-McpServer.ps1`](Google%20Antigravity/chrome-antigravity-bridge/scripts/Manage-McpServer.ps1)
+* **Author:** Roman Pindela (`roman.pindela@gmail.com`)
+* **Description:** Chrome Manifest V3 extension and Node.js MCP server exposing native Chrome APIs (bookmarks, tabs, tab groups, history, downloads, scripting) directly to Google Antigravity over a token-authenticated local WebSocket.
+* **Quick Example:**
+  ```powershell
+  & ".\Google Antigravity\chrome-antigravity-bridge\scripts\Manage-McpServer.ps1" -Action Setup
+  ```
+
+### [Install-GeminiCliEnvironment](Gemini/Install-GeminiCliEnvironment/README.md)
+* **Script:** [`Install-GeminiCliEnvironment.ps1`](Gemini/Install-GeminiCliEnvironment/Install-GeminiCliEnvironment.ps1)
+* **Author:** Roman Pindela (`roman.pindela@gmail.com`)
+* **Description:** Automated Windows environment provisioner for `@google/gemini-cli` handling UAC elevation, Node.js LTS installation, PATH refresh, global npm installation, and API key profile setup.
+* **Quick Example:**
+  ```powershell
+  .\Gemini\Install-GeminiCliEnvironment\Install-GeminiCliEnvironment.ps1 -Help
+  ```
+
+### [Gmail AI Triage](Google%20Apps%20Script/Gmail%20AI%20Triage/README.md)
+* **Script:** [`Gmail-AI-Triage.js`](Google%20Apps%20Script/Gmail%20AI%20Triage/Gmail-AI-Triage.js)
+* **Author:** Roman Pindela (`roman.pindela@gmail.com`)
+* **Description:** Google Apps Script automation using Gemini API to classify incoming Gmail messages twice daily, auto-archive processed threads for Inbox Zero, and deliver a structured 3-tier HTML digest.
+
+### [Vinted-Automation](Vinted-Automation/README.md)
+* **Script:** [`Start-VintedCopilotServer.ps1`](Vinted-Automation/Start-VintedCopilotServer.ps1) & [`VintedCopilot.user.js`](Vinted-Automation/VintedCopilot.user.js)
+* **Author:** Roman Pindela (`roman.pindela@gmail.com`)
+* **Description:** Anti-bot-safe Vinted listing suite combining automated SEO metadata catalog generation (`Generate-VintedMetadata.ps1`), persistent Chrome workflows, and a local Copilot REST API + Tampermonkey overlay.
