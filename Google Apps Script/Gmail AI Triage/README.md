@@ -2,9 +2,9 @@
 
 [![Google Apps Script](https://img.shields.io/badge/Google%20Apps%20Script-V8-4285F4.svg)](https://developers.google.com/apps-script)
 [![Gemini API](https://img.shields.io/badge/Gemini%20API-gemini--3.8--flash-8E75B2.svg)](https://ai.google.dev/)
-[![Schedule](https://img.shields.io/badge/Harmonogram-09%3A00%20%7C%2015%3A00-brightgreen.svg)](#krok-6-harmonogram-900-i-1500)
+[![Schedule](https://img.shields.io/badge/Harmonogram-08%3A15%20%7C%2015%3A00-brightgreen.svg)](#krok-6-harmonogram-0815-i-1500)
 
-Chmurowy automat działający 24/7, który **2 razy dziennie — o 9:00 i 15:00 (`Europe/Warsaw`)** — utrzymuje porządek w skrzynce Gmail (**Inbox Zero**), analizuje **wyłącznie nieobsłużone dotąd wiadomości** (oraz nowe odpowiedzi nawet na starych wątkach) i utrzymuje w Odebranych **maksymalnie 1 aktywny mail `[Gmail AI Triage]`** z eleganckim przyciskiem otwierającym interaktywny **panel zarządzania raportem (Web App)** z checkboxami, gotowymi odpowiedziami AI, podglądem na telefonie i 1-klik blokowaniem w **Arkuszu Google**.
+Chmurowy automat działający 24/7, który **2 razy dziennie — o 08:15 i 15:00 (`Europe/Warsaw`)** — utrzymuje porządek w skrzynce Gmail (**Inbox Zero**), analizuje **wyłącznie nieobsłużone dotąd wiadomości** (oraz nowe odpowiedzi nawet na starych wątkach) i utrzymuje w Odebranych **maksymalnie 1 aktywny mail `[Gmail AI Triage]`** z eleganckim przyciskiem otwierającym interaktywny **panel zarządzania raportem (Web App)** z checkboxami, gotowymi odpowiedziami AI, podglądem na telefonie i 1-klik blokowaniem w **Arkuszu Google**.
 
 ---
 
@@ -18,7 +18,7 @@ Chmurowy automat działający 24/7, który **2 razy dziennie — o 9:00 i 15:00 
 
 ---
 
-## Jak działa wersja 4.1 (Inbox Zero + 1 aktywny raport + Web App)
+## Jak działa wersja 4.2 (Inbox Zero + 1 aktywny raport + Web App)
 
 1. **Zawsze maksymalnie 1 raport `[Gmail AI Triage]` w Inbox (`ROLLING_ACTIVE_REPORT: true`):**
    * E-mail zawiera zwięzłe podsumowanie liczbowe sekcji oraz jeden przycisk **`Otwórz raport i zarządzaj wiadomościami →`**.
@@ -68,7 +68,7 @@ Po kliknięciu **`Otwórz raport i zarządzaj wiadomościami →`** otwiera się
 | **`Zaznacz wszystko` / `Odznacz`** | Zaznaczenie lub odznaczenie całej listy raportu. |
 | **Kliknięcie w temat** | **Komputer:** otwiera wątek bezpośrednio w Gmail Web (`#all/<id>`). **Telefon:** otwiera szybki, wbudowany podgląd wątku (`action=view`) z pełną treścią, załącznikami i ramką odpowiedzi AI. |
 | **`↩ Odpowiedz`** | Indywidualny przycisk przy każdym mailu z **gotową sugerowaną odpowiedzią AI**: na **telefonie** otwiera bezpośrednio zainstalowaną aplikację Gmail (`mailto:`), na **komputerze** okno pisania w Gmail Web. |
-| **`✓ Archiwizuj`** *(dolny pasek)* | Archiwizuje zaznaczone maile i usuwa je z bieżącego oraz wszystkich kolejnych raportów (etykieta `AI-Triage/Wykluczone`). |
+| **`✓ Archiwizuj`** *(dolny pasek)* | Archiwizuje zaznaczone maile i usuwa je z bieżącego oraz wszystkich kolejnych raportów (etykieta `AI-Triage/Wykluczone`). Gdy zarchiwizujesz **wszystkie** maile z raportu, automatycznie archiwizuje również sam mail raportu `[Gmail AI Triage]` w Inbox — skrzynka odbiorcza staje się całkowicie pusta (**Inbox Zero**). |
 | **`⤓ Przywróć zaznaczone do Inbox`** *(dolny pasek)* | Przenosi zaznaczone maile do **Inbox** jako nieprzeczytane i nadaje etykietę `AI-Triage/Recznie` (trwale wyłączone z triage i auto-archiwizacji). |
 | **`⊘ Zablokuj nadawców`** *(dolny pasek)* | Zbiorczo dodaje adresy zaznaczonych nadawców do czarnej listy w **Arkuszu Google**. |
 
@@ -119,8 +119,8 @@ Po kliknięciu **`Otwórz raport i zarządzaj wiadomościami →`** otwiera się
 1. Uruchom **`checkSetup`** — sprawdź w logu, że wszystkie komponenty mają status `[OK]`.
 2. Uruchom **`testDryRun`** — otrzymasz podgląd raportu `[TEST]` bez archiwizacji i bez etykietowania.
 
-### Krok 6: Harmonogram (9:00 i 15:00)
-1. Uruchom **`setupTriggers`** — usunie stare wyzwalacze i ustawi codzienne uruchomienia o **09:00** i **15:00** (`Europe/Warsaw`).
+### Krok 6: Harmonogram (08:15 i 15:00)
+1. Uruchom **`setupTriggers`** — usunie wszystkie poprzednie wyzwalacze czasowe triagu (`runGmailAiTriage`) i pozostawi wyłącznie 2 codzienne uruchomienia o **08:15** oraz **15:00** (`Europe/Warsaw`).
 
 ![Konfiguracja wyzwalaczy czasowych](assets/triggers_setup.jpg)
 
@@ -130,5 +130,5 @@ Po kliknięciu **`Otwórz raport i zarządzaj wiadomościami →`** otwiera się
 
 * **Autor:** Roman Pindela (`roman.pindela@gmail.com`)
 * **GitHub:** [@romanpindela](https://github.com/romanpindela)
-* **Wersja:** 4.1.0
+* **Wersja:** 4.2.0
 * **Licencja:** MIT

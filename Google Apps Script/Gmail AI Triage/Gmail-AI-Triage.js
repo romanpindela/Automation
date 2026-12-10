@@ -6,7 +6,7 @@
  * Opis:
  *   Skrypt Google Apps Script wykorzystujący Google Gemini API (Interactions API)
  *   do automatycznego porządkowania skrzynki Gmail codziennie o godz.
- *   9:00 oraz 15:00 (strefa Europe/Warsaw).
+ *   08:15 oraz 15:00 (strefa Europe/Warsaw).
  *
  *   Zasada działania (v3.2 — sekcje tematyczne, cicha archiwizacja, 1-klik akcje):
  *     1. Skanuje wyłącznie nieobsłużone wątki (bez etykiety `AI-Triage/*`)
@@ -49,7 +49,7 @@
  *   - Fail-safe: w razie awarii API wątek NIE dostaje etykiety i zostaje w Odebranych.
  *
  * Autor:    Roman Pindela (roman.pindela@gmail.com)
- * Wersja:   4.1.0
+ * Wersja:   4.2.0
  * Licencja: MIT
  */
 
@@ -69,8 +69,11 @@ const CONFIG = {
   RETRY_ATTEMPTS_PER_MODEL: 2,
   RETRY_BASE_DELAY_MS: 2000,
 
-  // Godziny codziennego uruchamiania (strefa Europe/Warsaw): 9:00 i 15:00
-  SCHEDULE_HOURS: [9, 15],
+  // Harmonogram codziennego uruchamiania (strefa Europe/Warsaw): 08:15 i 15:00
+  SCHEDULE_TIMES: [
+    { hour: 8, minute: 15 },
+    { hour: 15, minute: 0 }
+  ],
   TIMEZONE: 'Europe/Warsaw',
 
   // Adres odbiorcy raportu (puste '' = aktualny właściciel konta Gmail)
@@ -228,7 +231,7 @@ const SECTION_PALETTES = {
 // ============================================================================
 
 /**
- * Główna funkcja uruchamiana przez wyzwalacze czasowe (9:00 i 15:00).
+ * Główna funkcja uruchamiana przez wyzwalacze czasowe (08:15 i 15:00).
  */
 function runGmailAiTriage() {
   executeTriage_({ dryRun: false });
@@ -286,7 +289,7 @@ function checkSetup() {
   const storedStart = (props.getProperty(PROP_KEYS.START_DATE) || '').trim();
   const configStart = normalizeIsoDate_(CONFIG.START_DATE);
   const triggers = ScriptApp.getProjectTriggers().filter(function (t) {
-    return t.getHandlerFunction() === 'runGmailAiTriage';
+    return t.getEventType() === ScriptApp.EventType.CLOCK && t.getHandlerFunction() === 'runGmailAiTriage';
   });
 
   Logger.log('=== Diagnostyka Gmail AI Triage v3.2 ===');
@@ -322,14 +325,30 @@ function checkSetup() {
   );
   Logger.log(
     '[%s] Wyzwalacze czasowe (runGmailAiTriage): %s',
-    triggers.length > 0 ? 'OK' : 'BRAK',
-    triggers.length > 0 ? triggers.length + ' aktywnych (harmonogram: ' + CONFIG.SCHEDULE_HOURS.join(':00, ') + ':00)' : 'Uruchom funkcję setupTriggers()'
+    triggers.length === CONFIG.SCHEDULE_TIMES.length ? 'OK' : (triggers.length > 0 ? 'UWAGA' : 'BRAK'),
+    triggers.length > 0
+      ? triggers.length + ' aktywnych (harmonogram docelowy: ' + formatScheduleTimes_() + ')'
+      : 'Uruchom funkcję setupTriggers()'
   );
 }
 
 /**
- * Usuwa WSZYSTKIE poprzednie wyzwalacze w projekcie i tworzy 2 nowe codzienne
- * wyzwalacze czasowe: 9:00 oraz 15:00 (Europe/Warsaw).
+ * Zwraca sformatowany tekst harmonogramu z CONFIG.SCHEDULE_TIMES (np. "08:15, 15:00").
+ */
+function formatScheduleTimes_() {
+  return (CONFIG.SCHEDULE_TIMES || [])
+    .map(function (slot) {
+      const h = String(slot.hour).padStart(2, '0');
+      const m = String(slot.minute || 0).padStart(2, '0');
+      return h + ':' + m;
+    })
+    .join(', ');
+}
+
+/**
+ * Usuwa WSZYSTKIE inne wyzwalacze czasowe uruchomienia triagu (`runGmailAiTriage`)
+ * i pozostawia wyłącznie 2 codzienne wyzwalacze z CONFIG.SCHEDULE_TIMES:
+ * 08:15 oraz 15:00 (Europe/Warsaw).
  */
 function setupTriggers() {
   const handlerName = 'runGmailAiTriage';
@@ -337,25 +356,30 @@ function setupTriggers() {
 
   let removed = 0;
   existing.forEach(function (trigger) {
-    ScriptApp.deleteTrigger(trigger);
-    removed++;
+    if (
+      trigger.getEventType() === ScriptApp.EventType.CLOCK &&
+      trigger.getHandlerFunction() === handlerName
+    ) {
+      ScriptApp.deleteTrigger(trigger);
+      removed++;
+    }
   });
 
-  CONFIG.SCHEDULE_HOURS.forEach(function (hour) {
+  CONFIG.SCHEDULE_TIMES.forEach(function (slot) {
     ScriptApp.newTrigger(handlerName)
       .timeBased()
       .everyDays(1)
-      .atHour(hour)
-      .nearMinute(0)
+      .atHour(slot.hour)
+      .nearMinute(slot.minute || 0)
       .inTimezone(CONFIG.TIMEZONE)
       .create();
   });
 
   Logger.log(
-    'Usunięto poprzednich wyzwalaczy: %s. Utworzono nowe wyzwalacze dla %s: codziennie o %s (%s).',
+    'Usunięto poprzednich wyzwalaczy czasowych triagu: %s. Utworzono nowe wyzwalacze dla %s: codziennie o %s (%s).',
     removed,
     handlerName,
-    CONFIG.SCHEDULE_HOURS.map(function (h) { return String(h).padStart(2, '0') + ':00'; }).join(', '),
+    formatScheduleTimes_(),
     CONFIG.TIMEZONE
   );
 }
@@ -692,6 +716,27 @@ function findActiveTriageInboxThreads_() {
     const subj = th.getFirstMessageSubject() || '';
     return subj.indexOf(CONFIG.SUMMARY_SUBJECT_PREFIX) === 0 && subj.indexOf('[TEST]') === -1;
   });
+}
+
+/**
+ * Archiwizuje aktywne (niezarchiwizowane) produkcyjne maile raportu [Gmail AI Triage] w Inbox,
+ * aby po obsłużeniu wszystkich pozycji użytkownik widział pustą skrzynkę odbiorczą (Inbox Zero).
+ */
+function archiveActiveTriageInboxThreads_() {
+  const activeReportThreads = findActiveTriageInboxThreads_();
+  let archivedReports = 0;
+  activeReportThreads.forEach(function (th) {
+    try {
+      th.moveToArchive();
+      archivedReports++;
+    } catch (err) {
+      Logger.log('Nie udało się zarchiwizować raportu [Gmail AI Triage] (%s): %s', th.getId(), err.message);
+    }
+  });
+  if (archivedReports > 0) {
+    Logger.log('Zarchiwizowano aktywnych raportów [Gmail AI Triage] z Inbox: %s', archivedReports);
+  }
+  return archivedReports;
 }
 
 /**
@@ -1675,12 +1720,12 @@ function buildSummaryHtml_(params, timeStr) {
     '</td></tr>' +
     // Zwarty pasek stopki
     '<tr><td style="padding:10px 18px 12px 18px;background:#fafbfc;border-top:1px solid #eef1f5;font-size:10.5px;color:#64748b;line-height:1.45;">' +
-    '<div>Gmail AI Triage v4.1 &nbsp;·&nbsp; Model: <code style="background:#eef2f6;color:#334155;padding:1px 4px;border-radius:3px;font-size:10px;">' +
+    '<div>Gmail AI Triage v4.2 &nbsp;·&nbsp; Model: <code style="background:#eef2f6;color:#334155;padding:1px 4px;border-radius:3px;font-size:10px;">' +
     escapeHtml_(params.modelUsed || CONFIG.GEMINI_MODELS[0]) +
     '</code> &nbsp;·&nbsp; Zakres od: ' +
     escapeHtml_(params.effectiveStartIso || '') +
     ' &nbsp;·&nbsp; Harmonogram: ' +
-    escapeHtml_(CONFIG.SCHEDULE_HOURS.map(function (h) { return String(h).padStart(2, '0') + ':00'; }).join(', ')) +
+    escapeHtml_(formatScheduleTimes_()) +
     '</div>' +
     blacklistFooterHtml +
     '</td></tr>' +
@@ -2616,6 +2661,11 @@ function doGet(e) {
           }
         });
         snapshot = removeThreadsFromSnapshot_(runId, selectedIds, snapshot);
+        const remainingCount = (snapshot && Array.isArray(snapshot.items)) ? snapshot.items.length : 0;
+        let archivedReports = 0;
+        if (remainingCount === 0) {
+          archivedReports = archiveActiveTriageInboxThreads_();
+        }
         noticeHtml +=
           '<div class="alert alert-ok">Zarchiwizowano i usunięto z tego oraz kolejnych raportów (etykieta <code>' +
           escapeHtml_(CONFIG.LABELS.DISMISSED) +
@@ -2623,7 +2673,13 @@ function doGet(e) {
           dismissed +
           '</strong>' +
           (failed > 0 ? ' (błędy: ' + failed + ')' : '') +
-          '.</div>';
+          '.' +
+          (archivedReports > 0
+            ? ' Wszystkie maile z raportu zostały obsłużone — automatycznie zarchiwizowano również mail raportu <strong>' +
+              escapeHtml_(CONFIG.SUMMARY_SUBJECT_PREFIX) +
+              '</strong> w Inbox (Inbox Zero).'
+            : '') +
+          '</div>';
       } else if (bulkOp === 'restore_inbox') {
         const labels = ensureLabelsExist_();
         let restored = 0;
@@ -3313,7 +3369,7 @@ function removeThreadsFromSnapshot_(runId, threadIds, currentSnapshot) {
 function renderBulkSelectBody_(webAppUrl, token, snapshot, runId, noticeHtml, doneIds) {
   const manageUrl = buildWebAppLink_(webAppUrl, { action: 'manage', token: token });
 
-  if (!snapshot || !Array.isArray(snapshot.items) || snapshot.items.length === 0) {
+  if (!snapshot || !Array.isArray(snapshot.items)) {
     return (
       noticeHtml +
       '<div class="card">' +
@@ -3321,6 +3377,21 @@ function renderBulkSelectBody_(webAppUrl, token, snapshot, runId, noticeHtml, do
       '<h2>Brak zapisanych wiadomości do zaznaczenia</h2>' +
       '<p class="muted">Migawka tego raportu wygasła lub nie została jeszcze wygenerowana. Otwórz tryb zbiorczy z najnowszego raportu email.</p>' +
       '<a class="link" target="_top" href="' + escapeHtml_(manageUrl) + '">← Panel czarnej listy</a>' +
+      '</div>'
+    );
+  }
+
+  if (snapshot.items.length === 0) {
+    return (
+      noticeHtml +
+      '<div class="card">' +
+      '<div class="eyebrow">Gmail AI Triage · Inbox Zero</div>' +
+      '<h2>Wszystkie wiadomości z raportu zostały zarchiwizowane</h2>' +
+      '<p class="muted">Raport jest pusty, a powiązany email <strong>' + escapeHtml_(CONFIG.SUMMARY_SUBJECT_PREFIX) + '</strong> został automatycznie zarchiwizowany — Twoja skrzynka odbiorcza jest pusta.</p>' +
+      '<div class="btn-row">' +
+      '<a class="btn btn-primary" target="_blank" rel="noopener noreferrer" href="https://mail.google.com/mail/u/0/#inbox">Otwórz Inbox ↗</a>' +
+      '<a class="btn btn-ghost" target="_top" href="' + escapeHtml_(manageUrl) + '">Panel czarnej listy</a>' +
+      '</div>' +
       '</div>'
     );
   }
