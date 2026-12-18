@@ -1,7 +1,7 @@
 # Gmail AI Triage — Inbox Zero + interaktywny panel raportu AI (Google Apps Script + Gemini API)
 
 [![Google Apps Script](https://img.shields.io/badge/Google%20Apps%20Script-V8-4285F4.svg)](https://developers.google.com/apps-script)
-[![Gemini API](https://img.shields.io/badge/Gemini%20API-gemini--3.8--flash-8E75B2.svg)](https://ai.google.dev/)
+[![Gemini API](https://img.shields.io/badge/Gemini%20API-gemini--3.5--flash--lite-8E75B2.svg)](https://ai.google.dev/)
 [![Schedule](https://img.shields.io/badge/Harmonogram-08%3A15%20%7C%2015%3A00-brightgreen.svg)](#krok-6-harmonogram-0815-i-1500)
 
 Chmurowy automat działający 24/7, który **2 razy dziennie — o 08:15 i 15:00 (`Europe/Warsaw`)** — utrzymuje porządek w skrzynce Gmail (**Inbox Zero**), analizuje **wyłącznie nieobsłużone dotąd wiadomości** (oraz nowe odpowiedzi nawet na starych wątkach) i utrzymuje w Odebranych **maksymalnie 1 aktywny mail `[Gmail AI Triage]`** z eleganckim przyciskiem otwierającym interaktywny **panel zarządzania raportem (Web App)** z checkboxami, gotowymi odpowiedziami AI, podglądem na telefonie i 1-klik blokowaniem w **Arkuszu Google**.
@@ -18,18 +18,27 @@ Chmurowy automat działający 24/7, który **2 razy dziennie — o 08:15 i 15:00
 
 ---
 
-## Jak działa wersja 4.2 (Inbox Zero + 1 aktywny raport + Web App)
+## Jak działa wersja 4.3 (Inbox Zero + 1 aktywny raport + Web App)
 
 1. **Zawsze maksymalnie 1 raport `[Gmail AI Triage]` w Inbox (`ROLLING_ACTIVE_REPORT: true`):**
    * E-mail zawiera zwięzłe podsumowanie liczbowe sekcji oraz jeden przycisk **`Otwórz raport i zarządzaj wiadomościami →`**.
    * Jeśli poprzedni raport nadal leży w Inbox (niezarchiwizowany), kolejna tura **scala** jego nieobsłużone pozycje z nowymi mailami, wysyła **1 zbiorczy raport** (najnowsze u góry w każdej sekcji) i **automatycznie archiwizuje stary mail raportu**.
    * Jeśli zarchiwizowałeś poprzedni raport → wszystkie jego pozycje uznawane są za ogarnięte i kolejny raport zawiera wyłącznie nowe wiadomości.
    * Jeśli nie przyszły żadne nowe widoczne maile → duplikat nie jest wysyłany.
-2. **W skrzynce Inbox zostają wyłącznie:**
+2. **W Odebranych mogą pozostać**
+   * wiadomości bez oceny, w tym pominięte przez filtry, poza zakresem skanowania lub z nową odpowiedzią,
    * maks. 1 najnowszy mail `[Gmail AI Triage]`,
    * maile przywrócone przez Ciebie do ręcznej obsługi (`AI-Triage/Recznie`).
 
 ---
+
+## Wznawianie pracy w wersji 4.3
+
+Skrypt przeznacza do 4 min 30 s na skanowanie i ocenę. Pojedyncze żądanie Gemini ma limit 45 s. Skrypt zapisuje oceny po każdej paczce w User Properties, w tym podsumowania i propozycje odpowiedzi. Przy wznowieniu ponownie skanuje Gmail i wykorzystuje zapisane oceny tylko dla tego samego dnia, wątku i ostatniej wiadomości. Po zakończeniu usuwa oceny tymczasowe. Funkcja `resetProcessedHistory` również je usuwa.
+
+Jeśli zabraknie czasu lub ocen, skrypt wstrzymuje wysyłkę raportu i archiwizację. Jednorazowy wyzwalacz `resumeGmailAiTriage` wznawia pracę po co najmniej minucie. Na wypadek nagłego przerwania wykonania skrypt planuje też wznowienie po 7 min, które usuwa przy normalnym zakończeniu lub zastępuje wcześniejszym wznowieniem. Po pięciu wznowieniach czeka na kolejne zwykłe uruchomienie. Tryb `testDryRun` nie tworzy wyzwalaczy ani nie zapisuje ocen do wznowienia.
+
+W projekcie Apps Script wystarczy podmienić kod z `Gmail-AI-Triage.js` i zapisać. Pozostaw dotychczasowe wyzwalacze dzienne i klucz API. Lokalny test uruchom poleceniem `node triage.test.cjs`. Plik testowy nie jest częścią wdrożenia.
 
 ## Sekcje raportu i cicha archiwizacja
 
@@ -78,7 +87,7 @@ Po kliknięciu **`Otwórz raport i zarządzaj wiadomościami →`** otwiera się
 
 1. **Start bez zaległości (`START_DATE`):** przy pierwszym uruchomieniu produkcyjnym zapisuje dzisiejszą datę (`GMAIL_AI_TRIAGE_START_DATE`), a od kolejnego dnia wyłapuje również nieobsłużone maile z poprzedniego wieczora (do `MAX_LOOKBACK_DAYS: 7`).
 2. **100% wykrywanie nowych odpowiedzi (`processedMap` + `LAST_RUN_TS`):** nawet jeśli bardzo stary wątek wypadł z mapy `processedMap` (przycinanej bezpiecznie poniżej limitu 9 KB `PropertiesService`), nowa odpowiedź nowsza niż `GMAIL_AI_TRIAGE_LAST_RUN_TS` i tak trafi do raportu z odznaką `Nowa odp.`.
-3. **Retry + fallback modeli Gemini:** przy błędach `HTTP 503 / 429` automatycznie przełącza `gemini-3.8-flash` → `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite`.
+3. **Modele Gemini** — po HTTP 503 skrypt od razu wybiera kolejny model w kolejności `gemini-3.5-flash-lite` → `gemini-3.8-flash` → `gemini-3.1-flash-lite`. Po HTTP 429 ponawia próbę po 2 s. Log pokazuje zużycie tokenów, jeśli API zwróci pole `usage`.
 4. **Bezpieczne kodowanie UTF-8 / emoji:** 4-bajtowe emoji w tematach (np. z Google Calendar) konwertowane są na encje HTML (`&#...;`), więc nie zamieniają się w ``.
 5. **Prywatność:** `store: false` w Gemini Interactions API oraz przechowywanie `GEMINI_API_KEY` wyłącznie w Script Properties.
 
@@ -130,5 +139,5 @@ Po kliknięciu **`Otwórz raport i zarządzaj wiadomościami →`** otwiera się
 
 * **Autor:** Roman Pindela (`roman.pindela@gmail.com`)
 * **GitHub:** [@romanpindela](https://github.com/romanpindela)
-* **Wersja:** 4.2.0
+* **Wersja:** 4.3.0
 * **Licencja:** MIT

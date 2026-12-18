@@ -8,7 +8,7 @@
  *   do automatycznego porządkowania skrzynki Gmail codziennie o godz.
  *   08:15 oraz 15:00 (strefa Europe/Warsaw).
  *
- *   Zasada działania (v3.2 — sekcje tematyczne, cicha archiwizacja, 1-klik akcje):
+ *   Zasada działania (v4.3 — sekcje tematyczne, cicha archiwizacja, 1-klik akcje):
  *     1. Skanuje wyłącznie nieobsłużone wątki (bez etykiety `AI-Triage/*`)
  *        oraz wątki z NOWĄ odpowiedzią od nadawcy — od daty startu raportu
  *        (`START_DATE`: przy 1. uruchomieniu zapisuje dzisiejszą datę, więc na start
@@ -45,11 +45,11 @@
  *   - Klucz `GEMINI_API_KEY` przechowywany wyłącznie w Script Properties.
  *   - `store: false` w Gemini Interactions API (brak zapisu treści maili w Google).
  *   - Automatyczny retry + fallback modeli przy HTTP 503 / 429:
- *     gemini-3.8-flash -> gemini-3.5-flash-lite -> gemini-3.1-flash-lite.
+ *     gemini-3.5-flash-lite -> gemini-3.8-flash -> gemini-3.1-flash-lite.
  *   - Fail-safe: w razie awarii API wątek NIE dostaje etykiety i zostaje w Odebranych.
  *
  * Autor:    Roman Pindela (roman.pindela@gmail.com)
- * Wersja:   4.2.0
+ * Wersja:   4.3.0
  * Licencja: MIT
  */
 
@@ -60,14 +60,17 @@
 const CONFIG = {
   // Lista modeli Gemini API w kolejności priorytetu (automatyczny fallback przy HTTP 503 / 429)
   GEMINI_MODELS: [
-    'gemini-3.8-flash',
     'gemini-3.5-flash-lite',
+    'gemini-3.8-flash',
     'gemini-3.1-flash-lite'
   ],
   GEMINI_API_URL: 'https://generativelanguage.googleapis.com/v1beta/interactions',
   GEMINI_API_REVISION: '2026-05-20',
   RETRY_ATTEMPTS_PER_MODEL: 2,
   RETRY_BASE_DELAY_MS: 2000,
+  REQUEST_TIMEOUT_SECONDS: 45,
+  CLASSIFICATION_BUDGET_MS: 270000,
+  MAX_RESUMES: 5,
 
   // Harmonogram codziennego uruchamiania (strefa Europe/Warsaw): 08:15 i 15:00
   SCHEDULE_TIMES: [
@@ -83,7 +86,7 @@ const CONFIG = {
   // Jeśli brak widocznych wiadomości do raportu -> NIE wysyłaj pustego maila
   SEND_EMPTY_SUMMARY: false,
 
-  // Automatyczna archiwizacja WSZYSTKICH maili z Odebranych (poza raportami i błędami API)
+  // Dodatkowe porządki tylko dla wcześniej ocenionych, niezmienionych wątków
   AUTO_ARCHIVE_ALL_INBOX: true,
 
   // Czy pomijać maile oznaczone gwiazdką przy archiwizacji? (false = archiwizuje wszystkie)
@@ -292,7 +295,7 @@ function checkSetup() {
     return t.getEventType() === ScriptApp.EventType.CLOCK && t.getHandlerFunction() === 'runGmailAiTriage';
   });
 
-  Logger.log('=== Diagnostyka Gmail AI Triage v3.2 ===');
+  Logger.log('=== Diagnostyka Gmail AI Triage v4.3 ===');
   Logger.log('[%s] GEMINI_API_KEY: %s', hasApiKey ? 'OK' : 'BRAK', hasApiKey ? 'ustawiony' : 'DODAJ w Ustawienia projektu -> Właściwości skryptu');
   Logger.log(
     '[%s] Arkusz czarnej listy (Google Sheets): %s',
@@ -391,11 +394,12 @@ function removeTriggers() {
   const existing = ScriptApp.getProjectTriggers();
   let removed = 0;
   existing.forEach(function (trigger) {
-    if (trigger.getHandlerFunction() === 'runGmailAiTriage') {
+    if (['runGmailAiTriage', 'resumeGmailAiTriage'].includes(trigger.getHandlerFunction())) {
       ScriptApp.deleteTrigger(trigger);
       removed++;
     }
   });
+  PropertiesService.getUserProperties().deleteProperty('TRIAGE_RESUME');
   Logger.log('Usunięto wyzwalaczy: %s.', removed);
 }
 
@@ -425,7 +429,8 @@ function resetStartDateToToday() {
  */
 function resetProcessedHistory() {
   PropertiesService.getScriptProperties().deleteProperty(PROP_KEYS.PROCESSED_MAP);
-  Logger.log('Wyczyszczono pamięć PROCESSED_MAP.');
+  clearDecisions_(PropertiesService.getUserProperties());
+  Logger.log('Wyczyszczono pamięć PROCESSED_MAP i oceny tymczasowe.');
 }
 
 // ============================================================================
@@ -437,13 +442,150 @@ function resetProcessedHistory() {
  * @param {{ dryRun: boolean }} options
  */
 function executeTriage_(options) {
+  options.startTime = new Date();
+  const lock = LockService.getUserLock();
+  if (!lock.tryLock(1000)) {
+    Logger.log('Triage już trwa, pomijam równoległe uruchomienie.');
+    return;
+  }
+  try {
+    if (options.dryRun) {
+      runTriagePass_(options);
+      return;
+    }
+    const props = PropertiesService.getUserProperties();
+    const pending = JSON.parse(props.getProperty('TRIAGE_RESUME') || '{}');
+    if (options.resumeId && options.resumeId !== pending.id) return;
+    const attempt = options.resumeId ? pending.attempt : 0;
+    clearResumeTrigger_(props);
+    // Zapasowy wyzwalacz na wypadek twardego przerwania przez Apps Script.
+    if (attempt < CONFIG.MAX_RESUMES) scheduleResume_(props, attempt + 1, 420000);
+    const paused = runTriagePass_(options);
+    if (paused) {
+      if (attempt >= CONFIG.MAX_RESUMES) {
+        throw new Error('Wyczerpano wznowienia. Zachowano oceny do kolejnego przebiegu.');
+      }
+      clearResumeTrigger_(props);
+      scheduleResume_(props, attempt + 1, 60000);
+      Logger.log('Wznowienie za co najmniej minutę (%s/%s).', attempt + 1, CONFIG.MAX_RESUMES);
+    } else {
+      clearResumeTrigger_(props);
+      clearDecisions_(props);
+    }
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function resumeGmailAiTriage(event) {
+  if (event && event.triggerUid) executeTriage_({ dryRun: false, resumeId: String(event.triggerUid) });
+}
+
+function clearResumeTrigger_(props) {
+  props.deleteProperty('TRIAGE_RESUME');
+  ScriptApp.getProjectTriggers().forEach(function (trigger) {
+    if (trigger.getHandlerFunction() === 'resumeGmailAiTriage') ScriptApp.deleteTrigger(trigger);
+  });
+}
+
+function scheduleResume_(props, attempt, delay) {
+  const trigger = ScriptApp.newTrigger('resumeGmailAiTriage').timeBased().after(delay).create();
+  props.setProperty('TRIAGE_RESUME', JSON.stringify({ id: String(trigger.getUniqueId()), attempt: attempt }));
+}
+
+function clearDecisions_(props, keep) {
+  props.getKeys().forEach(function (key) {
+    if (key.startsWith('TRIAGE_AI_') && !(keep && keep.has(key))) props.deleteProperty(key);
+  });
+}
+
+function classifyCandidates_(items, apiKey, deadline, dryRun) {
+  const props = dryRun ? null : PropertiesService.getUserProperties();
+  const day = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyyMMdd');
+  const keyFor = item => 'TRIAGE_AI_' + day + '_' + item.threadId + '_' + item.lastMessageId;
+  if (props) clearDecisions_(props, new Set(items.map(keyFor)));
+  const saved = props ? props.getProperties() : {};
+  const decisions = {};
+  const models = new Set();
+  const todo = items.filter(function (item) {
+    const raw = saved[keyFor(item)];
+    if (!raw) return true;
+    const record = JSON.parse(raw);
+    decisions[item.threadId] = record.decision;
+    models.add(record.model);
+    return false;
+  });
+  Logger.log('Zapisane oceny: %s, do oceny: %s.', items.length - todo.length, todo.length);
+  for (let i = 0; i < todo.length; i += CONFIG.BATCH_SIZE) {
+    if (Date.now() + 5000 >= deadline) return null;
+    const batch = todo.slice(i, i + CONFIG.BATCH_SIZE);
+    Logger.log('Gemini: paczka %s/%s.', 1 + i / CONFIG.BATCH_SIZE, Math.ceil(todo.length / CONFIG.BATCH_SIZE));
+    const result = classifyBatchWithGemini_(batch, apiKey, deadline);
+    const updates = {};
+    for (const item of batch) {
+      const decision = result.decisions[item.threadId];
+      if (!decision) continue;
+      decisions[item.threadId] = decision;
+      models.add(result.modelUsed);
+      updates[keyFor(item)] = JSON.stringify({ decision: decision, model: result.modelUsed });
+    }
+    if (props && Object.keys(updates).length) props.setProperties(updates);
+    Logger.log('Oceniono %s/%s wątków.', Object.keys(decisions).length, items.length);
+    if (Object.keys(updates).length !== batch.length) return null;
+  }
+  return { decisions: decisions, modelUsed: Array.from(models).join(', ') };
+}
+
+function archiveClassified_(allEntries, labels, processedMap) {
+  // Przed archiwizacją sprawdź, czy wątek nie zmienił się od oceny.
+  let archivedCount = 0;
+  allEntries.forEach(function (entry) {
+    if (entry.skipArchive) {
+      return; // Fail-safe przy awarii API — zostaje w Odebranych bez etykiety
+    }
+    try {
+      const thread = entry.item.thread;
+      thread.refresh();
+      const messages = thread.getMessages();
+      if (!messages.length || messages[messages.length - 1].getId() !== entry.item.lastMessageId ||
+          hasExcludedTriageLabel_(thread)) return;
+      const targetLabel = resolveTriageLabelForSection_(entry.section, labels);
+      applyExclusiveTriageLabel_(thread, targetLabel);
+
+      // Powiadomienia LinkedIn o postach/artykułach dostają dodatkowo etykietę `LinkedIn`
+      if (entry.section === 'SILENT_LINKEDIN_POST' && labels.linkedin) {
+        thread.addLabel(labels.linkedin);
+      }
+
+      if (CONFIG.MARK_ARCHIVED_AS_READ) {
+        thread.markRead();
+      }
+      thread.moveToArchive();
+      processedMap[entry.item.threadId] = entry.item.lastMessageId;
+      archivedCount++;
+    } catch (err) {
+      Logger.log('Błąd etykietowania/archiwizacji wątku %s: %s', entry.item.threadId, err.message);
+    }
+  });
+
+  saveProcessedMap_(processedMap);
+
+  // Inbox Zero: archiwizuj tylko znane wersje wątków
+  if (CONFIG.AUTO_ARCHIVE_ALL_INBOX) {
+    archiveAllInboxThreads_(processedMap);
+  }
+
+  return archivedCount;
+}
+
+function runTriagePass_(options) {
   const dryRun = Boolean(options && options.dryRun);
-  const startTime = new Date();
+  const startTime = options.startTime || new Date();
   const apiKey = getGeminiApiKey_();
   const dateWindow = resolveEffectiveStartWindow_(startTime, dryRun);
 
   Logger.log(
-    '=== Start Gmail AI Triage v3.2 (dryRun=%s, zakres od=%s, dataStartu=%s) ===',
+    '=== Start Gmail AI Triage v4.3 (dryRun=%s, zakres od=%s, dataStartu=%s) ===',
     dryRun,
     dateWindow.effectiveStartIso,
     dateWindow.startDateIso
@@ -459,7 +601,7 @@ function executeTriage_(options) {
   const processedMap = loadProcessedMap_();
   const lastRunTs = Number(PropertiesService.getScriptProperties().getProperty(PROP_KEYS.LAST_RUN_TS)) || 0;
 
-  // 1. Pobierz wyłącznie nieobsłużone wątki (bez etykiety AI-Triage/* lub z nową odpowiedzią)
+  // Pobierz wyłącznie nieobsłużone wątki (bez etykiety AI-Triage/* lub z nową odpowiedzią)
   const fetchResult = fetchUnprocessedThreads_(processedMap, dateWindow, dryRun, lastRunTs);
   const candidates = fetchResult.items;
   const skippedBlacklisted = fetchResult.skippedBlacklisted;
@@ -477,7 +619,7 @@ function executeTriage_(options) {
   if (candidates.length === 0) {
     if (!dryRun) {
       if (CONFIG.AUTO_ARCHIVE_ALL_INBOX) {
-        archiveAllInboxThreads_({});
+        archiveAllInboxThreads_(processedMap);
       }
       PropertiesService.getScriptProperties().setProperty(PROP_KEYS.LAST_RUN_TS, String(startTime.getTime()));
     }
@@ -495,124 +637,68 @@ function executeTriage_(options) {
   const silentLinkedInItems = [];
   const silentIgnoredItems = [];
   const allEntries = [];
-  const failedThreadIds = {};
-  let lastUsedModel = CONFIG.GEMINI_MODELS[0];
+  const deadline = startTime.getTime() + CONFIG.CLASSIFICATION_BUDGET_MS;
+  const result = classifyCandidates_(candidates, apiKey, deadline, dryRun);
+  if (!result || Date.now() >= deadline) {
+    Logger.log('Brak kompletu ocen lub koniec czasu. Pomijam raport i archiwizację.');
+    return !dryRun;
+  }
+  const lastUsedModel = result.modelUsed || CONFIG.GEMINI_MODELS[0];
+  const decisions = result.decisions;
+  candidates.forEach(function (item) {
+    const isElektrimont = isElektrimontEmail_(item);
+    const isVip = isVipSender_(item.from);
+    const decision = decisions[item.threadId];
 
-  // 2. Klasyfikacja paczkami przez Gemini AI + generowanie propozycji odpowiedzi
-  for (let i = 0; i < candidates.length; i += CONFIG.BATCH_SIZE) {
-    const batch = candidates.slice(i, i + CONFIG.BATCH_SIZE);
-    const batchResult = classifyBatchWithGemini_(batch, apiKey);
-    const decisions = batchResult.decisions || {};
-    if (batchResult.modelUsed) {
-      lastUsedModel = batchResult.modelUsed;
+    let section = normalizeSection_(decision.section);
+
+    // Twarda reguła dla @elektrimont.pl -> zawsze Istotne / Elektrimont Sp. z o.o.
+    if (isElektrimont) {
+      section = 'IMPORTANT_ELEKTRIMONT';
+    } else if (isVip && section.indexOf('IMPORTANT_') !== 0) {
+      section = 'IMPORTANT_OTHER';
     }
 
-    batch.forEach(function (item) {
-      const isElektrimont = isElektrimontEmail_(item);
-      const isVip = isVipSender_(item.from);
-      const decision = decisions[item.threadId];
+    const summaryText = (decision.summary || item.subject || '').trim();
+    const isSilentSection = section === 'SILENT_LINKEDIN_POST' || section === 'SILENT_IGNORE';
+    const rawAiReply = cleanSuggestedReply_(decision.suggested_reply);
+    const finalReply = isSilentSection
+      ? ''
+      : ensureSuggestedReply_(rawAiReply, section, item, summaryText);
 
-      // Fail-safe: jeśli API zawiodło, NIE etykietuj i NIE archiwizuj maila
-      if (!decision) {
-        failedThreadIds[item.threadId] = true;
-        const failSection = isElektrimont ? 'IMPORTANT_ELEKTRIMONT' : 'IMPORTANT_OTHER';
-        const failEntry = {
-          item: item,
-          section: failSection,
-          actionTag: 'Błąd API',
-          summary: 'Chwilowy brak odpowiedzi AI — wiadomość pozostawiona bez etykiety do ponownej oceny.',
-          suggestedReply: '',
-          skipArchive: true
-        };
-        sectionBuckets[failSection].push(failEntry);
-        allEntries.push(failEntry);
-        return;
-      }
+    const entry = {
+      item: item,
+      section: section,
+      actionTag: cleanActionTag_(decision.action_tag),
+      summary: summaryText,
+      suggestedReply: finalReply,
+      replyFromAi: Boolean(rawAiReply),
+      skipArchive: false
+    };
 
-      let section = normalizeSection_(decision.section);
+    allEntries.push(entry);
 
-      // Twarda reguła dla @elektrimont.pl -> zawsze Istotne / Elektrimont Sp. z o.o.
-      if (isElektrimont) {
-        section = 'IMPORTANT_ELEKTRIMONT';
-      } else if (isVip && section.indexOf('IMPORTANT_') !== 0) {
-        section = 'IMPORTANT_OTHER';
-      }
+    if (section === 'SILENT_LINKEDIN_POST') {
+      silentLinkedInItems.push(entry);
+    } else if (section === 'SILENT_IGNORE') {
+      silentIgnoredItems.push(entry);
+    } else if (sectionBuckets[section]) {
+      sectionBuckets[section].push(entry);
+    } else {
+      sectionBuckets['CURRENT_OTHER'].push(entry);
+    }
+  });
 
-      const summaryText = (decision.summary || item.subject || '').trim();
-      const isSilentSection = section === 'SILENT_LINKEDIN_POST' || section === 'SILENT_IGNORE';
-      const rawAiReply = cleanSuggestedReply_(decision.suggested_reply);
-      const finalReply = isSilentSection
-        ? ''
-        : ensureSuggestedReply_(rawAiReply, section, item, summaryText);
-
-      const entry = {
-        item: item,
-        section: section,
-        actionTag: cleanActionTag_(decision.action_tag),
-        summary: summaryText,
-        suggestedReply: finalReply,
-        replyFromAi: Boolean(rawAiReply),
-        skipArchive: false
-      };
-
-      allEntries.push(entry);
-
-      if (section === 'SILENT_LINKEDIN_POST') {
-        silentLinkedInItems.push(entry);
-      } else if (section === 'SILENT_IGNORE') {
-        silentIgnoredItems.push(entry);
-      } else if (sectionBuckets[section]) {
-        sectionBuckets[section].push(entry);
-      } else {
-        sectionBuckets['CURRENT_OTHER'].push(entry);
-      }
-    });
-  }
-
-  // 3. Etykietowanie i archiwizacja ocenionych maili (poza dryRun)
   let archivedCount = 0;
-  if (!dryRun) {
-    allEntries.forEach(function (entry) {
-      if (entry.skipArchive) {
-        return; // Fail-safe przy awarii API — zostaje w Odebranych bez etykiety
-      }
-      try {
-        const thread = entry.item.thread;
-        const targetLabel = resolveTriageLabelForSection_(entry.section, labels);
-        applyExclusiveTriageLabel_(thread, targetLabel);
-
-        // Powiadomienia LinkedIn o postach/artykułach dostają dodatkowo etykietę `LinkedIn`
-        if (entry.section === 'SILENT_LINKEDIN_POST' && labels.linkedin) {
-          thread.addLabel(labels.linkedin);
-        }
-
-        if (CONFIG.MARK_ARCHIVED_AS_READ) {
-          thread.markRead();
-        }
-        thread.moveToArchive();
-        processedMap[entry.item.threadId] = entry.item.lastMessageId;
-        archivedCount++;
-      } catch (err) {
-        Logger.log('Błąd etykietowania/archiwizacji wątku %s: %s', entry.item.threadId, err.message);
-      }
-    });
-
-    saveProcessedMap_(processedMap);
-
-    // 4. Inbox Zero: archiwizuj pozostałe wątki w Odebranych (poza raportami i fail-safe)
-    if (CONFIG.AUTO_ARCHIVE_ALL_INBOX) {
-      archiveAllInboxThreads_(failedThreadIds);
-    }
-  }
-
   // Policzenie statystyk nowych widocznych sekcji przed ewentualnym scaleniem
   let counts = countReportGroups_(sectionBuckets);
 
   // Jeśli wszystkie nowe maile trafiły wyłącznie do cichej archiwizacji -> nie wysyłaj pustego/zduplikowanego raportu
   if (counts.visibleTotal === 0 && !dryRun && !CONFIG.SEND_EMPTY_SUMMARY) {
+    archivedCount = archiveClassified_(allEntries, labels, processedMap);
     PropertiesService.getScriptProperties().setProperty(PROP_KEYS.LAST_RUN_TS, String(startTime.getTime()));
     Logger.log(
-      '=== Koniec Gmail AI Triage v4.0: brak nowych pozycji do raportu (LinkedIn posty=%s, pominięte=%s, czarnaLista=%s, zarchiwizowano=%s) ===',
+      '=== Koniec Gmail AI Triage v4.3: brak nowych pozycji do raportu (LinkedIn posty=%s, pominięte=%s, czarnaLista=%s, zarchiwizowano=%s) ===',
       silentLinkedInItems.length,
       silentIgnoredItems.length,
       skippedBlacklisted,
@@ -659,7 +745,9 @@ function executeTriage_(options) {
     return e.section !== 'SILENT_LINKEDIN_POST' && e.section !== 'SILENT_IGNORE' && e.replyFromAi;
   }).length;
 
-  // 5. Zapis migawki raportu dla trybu zbiorczego + wysyłka 1 zbiorczego raportu HTML
+  if (Date.now() >= deadline) return !dryRun;
+
+  // Zapis migawki raportu dla trybu zbiorczego + wysyłka 1 zbiorczego raportu HTML
   const runId = saveReportSnapshot_(sectionBuckets, startTime);
 
   sendSummaryEmail_({
@@ -676,7 +764,9 @@ function executeTriage_(options) {
     modelUsed: lastUsedModel
   });
 
-  // 6. Zarchiwizuj poprzednie stare maile raportu [Gmail AI Triage], aby w Inbox został TYLKO 1 najnowszy
+  if (!dryRun) archivedCount = archiveClassified_(allEntries, labels, processedMap);
+
+  // Zarchiwizuj poprzednie stare maile raportu [Gmail AI Triage], aby w Inbox został TYLKO 1 najnowszy
   if (!dryRun) {
     if (activeOldReportThreads.length > 0) {
       activeOldReportThreads.forEach(function (oldTh) {
@@ -692,7 +782,7 @@ function executeTriage_(options) {
   }
 
   Logger.log(
-    '=== Koniec Gmail AI Triage v4.0: istotne=%s, biezace=%s, doWiad=%s (przeniesione=%s), propozycjeOdpAI=%s, linkedinPosty=%s, pominiete=%s, czarnaLista=%s, zarchiwizowano=%s (dryRun=%s) ===',
+    '=== Koniec Gmail AI Triage v4.3: istotne=%s, biezace=%s, doWiad=%s (przeniesione=%s), propozycjeOdpAI=%s, linkedinPosty=%s, pominiete=%s, czarnaLista=%s, zarchiwizowano=%s (dryRun=%s) ===',
     counts.important,
     counts.current,
     counts.fyi,
@@ -865,11 +955,9 @@ function resolveEffectiveStartWindow_(nowDate, dryRun) {
 }
 
 /**
- * Automatycznie archiwizuje wątki w Odebranych (Inbox), z wyjątkiem własnych raportów
- * oraz wątków w `skipThreadIds` (fail-safe przy awarii API).
+ * Archiwizuje wyłącznie wątki z etykietą i znaną wersją ostatniej wiadomości.
  */
-function archiveAllInboxThreads_(skipThreadIds) {
-  const skipMap = skipThreadIds || {};
+function archiveAllInboxThreads_(processedMap) {
   const queryParts = ['in:inbox', '-label:"' + CONFIG.LABELS.MANUAL + '"'];
   if (CONFIG.SKIP_STARRED) {
     queryParts.push('-is:starred');
@@ -880,9 +968,11 @@ function archiveAllInboxThreads_(skipThreadIds) {
 
   inboxThreads.forEach(function (thread) {
     const threadId = thread.getId();
-    if (skipMap[threadId] || hasManualLabel_(thread)) {
+    if (!processedMap[threadId] || hasExcludedTriageLabel_(thread) || !hasTriageLabel_(thread)) {
       return;
     }
+    const messages = thread.getMessages();
+    if (!messages.length || processedMap[threadId] !== messages[messages.length - 1].getId()) return;
     const subject = thread.getFirstMessageSubject() || '';
     if (subject.indexOf(CONFIG.SUMMARY_SUBJECT_PREFIX) === 0) {
       return;
@@ -1147,7 +1237,7 @@ function getOwnerEmail_() {
  * Klasyfikuje paczkę wątków email w jednym wywołaniu Gemini API.
  * Zwraca { decisions: { [threadId]: { section, action_tag, summary, suggested_reply } }, modelUsed: string }.
  */
-function classifyBatchWithGemini_(batch, apiKey) {
+function classifyBatchWithGemini_(batch, apiKey, deadline) {
   const systemInstruction = buildSystemPrompt_();
 
   const payloadEmails = batch.map(function (item) {
@@ -1224,7 +1314,8 @@ function classifyBatchWithGemini_(batch, apiKey) {
     required: ['results']
   };
 
-  const models = CONFIG.GEMINI_MODELS || ['gemini-3.8-flash'];
+  const validSections = responseSchema.properties.results.items.properties.section.enum;
+  const models = CONFIG.GEMINI_MODELS || ['gemini-3.5-flash-lite'];
   const maxAttempts = Math.max(1, CONFIG.RETRY_ATTEMPTS_PER_MODEL || 2);
   const baseDelayMs = CONFIG.RETRY_BASE_DELAY_MS || 2000;
   const retryableCodes = [429, 500, 502, 503, 504];
@@ -1256,12 +1347,20 @@ function classifyBatchWithGemini_(batch, apiKey) {
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
+        const remaining = Math.floor((deadline - Date.now()) / 1000);
+        if (remaining < 5) return { decisions: {}, modelUsed: modelName };
+        options.timeoutSeconds = Math.min(CONFIG.REQUEST_TIMEOUT_SECONDS, remaining);
         const response = UrlFetchApp.fetch(CONFIG.GEMINI_API_URL, options);
         const statusCode = response.getResponseCode();
         const rawText = response.getContentText();
 
         if (statusCode >= 200 && statusCode < 300) {
           const parsedApi = JSON.parse(rawText);
+          const usage = parsedApi.usage;
+          if (usage) {
+            Logger.log('Tokeny Gemini [%s]: wejście=%s, wyjście=%s, razem=%s', modelName,
+              usage.total_input_tokens ?? '-', usage.total_output_tokens ?? '-', usage.total_tokens ?? '-');
+          }
           const modelText = extractTextFromInteractionResponse_(parsedApi);
 
           if (!modelText) {
@@ -1272,15 +1371,25 @@ function classifyBatchWithGemini_(batch, apiKey) {
           const jsonResult = JSON.parse(stripMarkdownCodeFences_(modelText));
           const map = {};
           (jsonResult.results || []).forEach(function (entry) {
-            if (entry && entry.thread_id) {
-              map[entry.thread_id] = entry;
+            if (entry && batch.some(item => item.threadId === entry.thread_id) &&
+                validSections.includes(entry.section) &&
+                ['action_tag', 'summary', 'suggested_reply'].every(key => typeof entry[key] === 'string')) {
+              map[entry.thread_id] = {
+                section: entry.section, action_tag: entry.action_tag.slice(0, 100),
+                summary: entry.summary.slice(0, 1000), suggested_reply: entry.suggested_reply.slice(0, 320)
+              };
             }
           });
 
+          if (!Object.keys(map).length) break;
           Logger.log('Klasyfikacja OK przez model %s (próba %s/%s).', modelName, attempt, maxAttempts);
           return { decisions: map, modelUsed: modelName };
         }
 
+        if (statusCode === 503) {
+          Logger.log('HTTP 503: %s niedostępny. Kolejny model: %s.', modelName, models[m + 1] || 'brak');
+          break;
+        }
         Logger.log(
           'Błąd Gemini API [%s, próba %s/%s] (HTTP %s): %s',
           modelName,
@@ -1299,7 +1408,7 @@ function classifyBatchWithGemini_(batch, apiKey) {
         }
 
         if (attempt < maxAttempts) {
-          const delay = baseDelayMs * attempt;
+          const delay = baseDelayMs * Math.pow(2, attempt - 1);
           Logger.log('Czekam %s ms przed ponowną próbą na modelu %s...', delay, modelName);
           Utilities.sleep(delay);
         } else if (m < models.length - 1) {
@@ -1308,7 +1417,7 @@ function classifyBatchWithGemini_(batch, apiKey) {
       } catch (err) {
         Logger.log('Wyjątek przy modelu %s (próba %s/%s): %s', modelName, attempt, maxAttempts, err.message);
         if (attempt < maxAttempts) {
-          Utilities.sleep(baseDelayMs * attempt);
+          Utilities.sleep(baseDelayMs * Math.pow(2, attempt - 1));
         }
       }
     }
@@ -1720,7 +1829,7 @@ function buildSummaryHtml_(params, timeStr) {
     '</td></tr>' +
     // Zwarty pasek stopki
     '<tr><td style="padding:10px 18px 12px 18px;background:#fafbfc;border-top:1px solid #eef1f5;font-size:10.5px;color:#64748b;line-height:1.45;">' +
-    '<div>Gmail AI Triage v4.2 &nbsp;·&nbsp; Model: <code style="background:#eef2f6;color:#334155;padding:1px 4px;border-radius:3px;font-size:10px;">' +
+    '<div>Gmail AI Triage v4.3 &nbsp;·&nbsp; Model: <code style="background:#eef2f6;color:#334155;padding:1px 4px;border-radius:3px;font-size:10px;">' +
     escapeHtml_(params.modelUsed || CONFIG.GEMINI_MODELS[0]) +
     '</code> &nbsp;·&nbsp; Zakres od: ' +
     escapeHtml_(params.effectiveStartIso || '') +
