@@ -118,6 +118,11 @@ const CONFIG = {
   MAX_SCAN_THREADS: 250,        // Maks. liczba wątków skanowanych z wyszukiwarki Gmail
   BATCH_SIZE: 8,                // Ile maili wysyłać w 1 zapytaniu do Gemini
   MAX_BODY_CHARS: 900,          // Ile znaków treści maila przekazywać do oceny AI
+  PARCEL_BODY_CHARS: 2200,      // Dłuższy fragment dla maili przesyłkowych (kody odbioru, nr paczki, punkt)
+
+  // Moduł śledzenia przesyłek do odbioru (zakładka "Przesyłki" w Google Sheets + widok Web App)
+  PARCELS_ENABLED: true,
+  PARCELS_SHEET_NAME: 'Przesyłki',
 
   // Etykiety Gmail poświadczające, że wątek został obsłużony przez triage
   LABELS: {
@@ -125,6 +130,7 @@ const CONFIG = {
     IMPORTANT: 'AI-Triage/Istotne',
     CURRENT: 'AI-Triage/Sprawy-biezace',
     FYI: 'AI-Triage/Do-wiadomosci',
+    PARCELS: 'AI-Triage/Przesylki',
     SILENT: 'AI-Triage/Pominiete',
     MANUAL: 'AI-Triage/Recznie',
     DISMISSED: 'AI-Triage/Wykluczone',
@@ -149,6 +155,11 @@ const CONFIG = {
   // Po pierwszym otwarciu linku `/exec` skrypt automatycznie zapisuje go w Script Properties.
   WEB_APP_URL: '',
 
+  // Opcjonalny przyjazny, stały adres raportu (np. skrót Rebrandly: 'https://rebrand.ly/gmail-triage').
+  // Można wpisać tutaj LUB zapisać przez funkcję `setPublicReportUrl('https://rebrand.ly/...')`.
+  // Jeśli ustawiony, główny przycisk w mailu będzie prowadził pod ten czytelny adres.
+  PUBLIC_REPORT_URL: '',
+
   // Opcjonalna lista VIP (pusta = pełna autonomia klasyfikacji AI)
   VIP_SENDERS: [],
 
@@ -164,8 +175,10 @@ const PROP_KEYS = {
   BLACKLIST: 'GMAIL_AI_TRIAGE_BLACKLIST_V1',
   BLACKLIST_SHEET_ID: 'BLACKLIST_SHEET_ID',
   WEB_APP_URL: 'WEB_APP_URL',
+  PUBLIC_REPORT_URL: 'PUBLIC_REPORT_URL',
   WEB_APP_TOKEN: 'GMAIL_AI_TRIAGE_WEB_TOKEN',
-  LAST_REPORT: 'GMAIL_AI_TRIAGE_LAST_REPORT_V1'
+  LAST_REPORT: 'GMAIL_AI_TRIAGE_LAST_REPORT_V1',
+  LAST_RUN_ID: 'GMAIL_AI_TRIAGE_LAST_RUN_ID'
 };
 
 // Definicja widocznych sekcji raportu (kolejność wyświetlania; puste sekcje są ukrywane)
@@ -185,6 +198,15 @@ const REPORT_SECTIONS = [
   { key: 'CURRENT_SHOPPING', group: 'FYI', title: 'Do wiadomości / Zakupy', palette: 'gray' },
   { key: 'FYI_WORTH_KNOWING', group: 'FYI', title: 'Do wiadomości / Regulaminy i zmiany', palette: 'gray' },
   { key: 'CURRENT_OTHER', group: 'FYI', title: 'Do wiadomości / Pozostałe', palette: 'gray' }
+];
+
+// Kategorie przesyłek do odbioru (kolejność wyświetlania w Web App i w Arkuszu Google)
+const PARCEL_CATEGORIES = [
+  { key: 'PACZKOMAT_INPOST', title: 'Paczkomat InPost Borsucza 12', badgeBg: '#fef9c3', badgeColor: '#854d0e', border: '#eab308' },
+  { key: 'PACZKOMAT_ALLEGRO_ONE', title: 'Paczkomat AllegroOne Zielonogórska', badgeBg: '#dcfce7', badgeColor: '#166534', border: '#22c55e' },
+  { key: 'PACZKOMAT_ORLEN', title: 'Paczkomat Orlen', badgeBg: '#fee2e2', badgeColor: '#991b1b', border: '#ef4444' },
+  { key: 'KURIER_BORSUCZA', title: 'Kurier Borsucza', badgeBg: '#e0f2fe', badgeColor: '#075985', border: '#0ea5e9' },
+  { key: 'ODBIOR_W_SKLEPIE', title: 'Odbiór zamówienia w Sklepie', badgeBg: '#f3e8ff', badgeColor: '#6b21a8', border: '#a855f7' }
 ];
 
 const SECTION_PALETTES = {
@@ -268,6 +290,19 @@ function setupBlacklistSheet() {
 }
 
 /**
+ * 1-KLIK KONFIGURACJA ZAKŁADKI „PRZESYŁKI” W ARKUSZU GOOGLE:
+ * Tworzy (lub podłącza) zakładkę "Przesyłki" w tym samym Arkuszu Google co czarna lista.
+ */
+function setupParcelsSheet() {
+  const result = ensureParcelsSheetConnected_({ createIfMissing: true });
+  Logger.log('=== Konfiguracja zakładki Przesyłki (Google Sheets) ===');
+  Logger.log('Status: %s', result.created ? 'UTWORZONO ZAKŁADKĘ' : 'POŁĄCZONO ISTNIEJĄCĄ ZAKŁADKĘ');
+  Logger.log('Link do zakładki Przesyłki: %s', result.tabUrl);
+  Logger.log('Aktywnych przesyłek do odbioru: %s', result.activeCount);
+  return result.tabUrl;
+}
+
+/**
  * Ręczne zapisanie adresu wdrożonej aplikacji Web App (`.../exec`) w Script Properties.
  * Przykład: setWebAppUrl('https://script.google.com/macros/s/.../exec')
  */
@@ -281,7 +316,57 @@ function setWebAppUrl(url) {
 }
 
 /**
- * Szybka diagnostyka całej konfiguracji (API key, Arkusz Google, Web App, data startu, triggery).
+ * Zapisuje opcjonalny przyjazny, stały adres raportu (np. Rebrandly: 'https://rebrand.ly/gmail-triage').
+ * Przekaż pusty string '', aby wrócić do bezpośredniego linku Web App.
+ */
+function setPublicReportUrl(url) {
+  const clean = String(url || '').trim();
+  const props = PropertiesService.getScriptProperties();
+  if (!clean) {
+    props.deleteProperty(PROP_KEYS.PUBLIC_REPORT_URL);
+    Logger.log('Usunięto PUBLIC_REPORT_URL — raporty będą używać bezpośredniego adresu WEB_APP_URL.');
+    return;
+  }
+  if (!/^https?:\/\/.+/i.test(clean)) {
+    throw new Error('Podaj pełny adres URL zaczynający się od https://, np. https://rebrand.ly/gmail-triage');
+  }
+  props.setProperty(PROP_KEYS.PUBLIC_REPORT_URL, clean);
+  Logger.log('Zapisano przyjazny adres raportu (PUBLIC_REPORT_URL): %s', clean);
+}
+
+/**
+ * Wypisuje w Dzienniku wykonania gotowe, stałe adresy docelowe do wklejenia w Rebrandly.
+ * Adres NIE zawiera zmiennego parametru `run=` i ZAWSZE otwiera NAJNOWSZY aktualny raport.
+ */
+function getPermanentReportUrl() {
+  const webAppUrl = getWebAppUrl_();
+  if (!webAppUrl) {
+    Logger.log('[BRAK] Najpierw wdróż Web App (Wdróż -> Nowe wdrożenie -> Aplikacja internetowa) i zapisz WEB_APP_URL.');
+    return '';
+  }
+  const token = getOrCreateWebAppToken_();
+  const ownerOnlyUrl = webAppUrl;
+  const tokenizedUrl = buildWebAppLink_(webAppUrl, { token: token });
+  Logger.log('=== Stały adres aktualnego raportu (do wklejenia w Rebrandly) ===');
+  Logger.log('[ZALECANY — gdy Kto ma dostęp: Tylko ja] %s', ownerOnlyUrl);
+  Logger.log('[Z TOKENEM — tylko jeśli Kto ma dostęp: Każdy, trzymaj prywatnie] %s', tokenizedUrl);
+  return ownerOnlyUrl;
+}
+
+/**
+ * Generuje nowy losowy token bezpieczeństwa Web App (unieważnia poprzedni).
+ * Przydatne, jeśli stary token został gdzieś wklejony lub udostępniony.
+ */
+function rotateWebAppToken() {
+  const newToken = Utilities.getUuid().replace(/-/g, '');
+  PropertiesService.getScriptProperties().setProperty(PROP_KEYS.WEB_APP_TOKEN, newToken);
+  Logger.log('Wygenerowano nowy token Web App (GMAIL_AI_TRIAGE_WEB_TOKEN). Stare linki z poprzednim tokenem przestaną działać.');
+  getPermanentReportUrl();
+  return newToken;
+}
+
+/**
+ * Szybka diagnostyka całej konfiguracji (API key, Arkusz Google, Web App, Rebrandly, data startu, triggery).
  */
 function checkSetup() {
   const props = PropertiesService.getScriptProperties();
@@ -289,6 +374,7 @@ function checkSetup() {
   const sheetId = getBlacklistSheetId_();
   const sheetUrl = sheetId ? buildSpreadsheetUrl_(sheetId) : '';
   const webAppUrl = getWebAppUrl_();
+  const publicUrl = getPublicReportUrl_();
   const storedStart = (props.getProperty(PROP_KEYS.START_DATE) || '').trim();
   const configStart = normalizeIsoDate_(CONFIG.START_DATE);
   const triggers = ScriptApp.getProjectTriggers().filter(function (t) {
@@ -303,9 +389,13 @@ function checkSetup() {
     sheetId ? sheetUrl : 'Uruchom funkcję setupBlacklistSheet() aby utworzyć automatycznie'
   );
   Logger.log(
-    '[%s] Panel Web App (przyciski 1-klik ⊘): %s',
+    '[%s] Stały adres raportu Web App (/exec): %s',
     webAppUrl ? 'OK' : 'NIEPOŁĄCZONY',
     webAppUrl || 'Wdróż jako Aplikacja internetowa i otwórz raz link /exec (lub wpisz WEB_APP_URL)'
+  );
+  Logger.log(
+    '[INFO] Przyjazny alias (PUBLIC_REPORT_URL / Rebrandly): %s',
+    publicUrl || '(nieustawiony — opcjonalnie uruchom setPublicReportUrl("https://rebrand.ly/..."))'
   );
 
   if (sheetId) {
@@ -315,6 +405,18 @@ function checkSetup() {
       Logger.log('[OK] Odczyt Arkusza Google działa — wpisów razem: %s (aktywnych: %s)', entries.length, active);
     } catch (err) {
       Logger.log('[BŁĄD] Nie udało się otworzyć Arkusza Google (%s): %s', sheetId, err.message);
+    }
+    if (CONFIG.PARCELS_ENABLED) {
+      try {
+        const parcelsCtx = ensureParcelsSheetConnected_({ createIfMissing: false });
+        if (parcelsCtx) {
+          Logger.log('[OK] Zakładka Przesyłki połączona — aktywnych do odbioru: %s (%s)', parcelsCtx.activeCount, parcelsCtx.tabUrl);
+        } else {
+          Logger.log('[INFO] Zakładka Przesyłki utworzy się automatycznie przy pierwszej przesyłce (lub uruchom setupParcelsSheet()).');
+        }
+      } catch (err) {
+        Logger.log('[BŁĄD] Odczyt zakładki Przesyłki: %s', err.message);
+      }
     }
   }
 
@@ -636,6 +738,7 @@ function runTriagePass_(options) {
   });
   const silentLinkedInItems = [];
   const silentIgnoredItems = [];
+  const parcelEventEntries = [];
   const allEntries = [];
   const deadline = startTime.getTime() + CONFIG.CLASSIFICATION_BUDGET_MS;
   const result = classifyCandidates_(candidates, apiKey, deadline, dryRun);
@@ -660,7 +763,17 @@ function runTriagePass_(options) {
     }
 
     const summaryText = (decision.summary || item.subject || '').trim();
-    const isSilentSection = section === 'SILENT_LINKEDIN_POST' || section === 'SILENT_IGNORE';
+    const parcelData = CONFIG.PARCELS_ENABLED ? normalizeParcelDecision_(decision.parcel, item) : null;
+    const isParcelHandled = Boolean(parcelData && parcelData.event !== 'NONE');
+
+    if (isParcelHandled) {
+      section = 'PARCEL_TRACKED';
+    }
+
+    const isSilentSection =
+      section === 'SILENT_LINKEDIN_POST' ||
+      section === 'SILENT_IGNORE' ||
+      section === 'PARCEL_TRACKED';
     const rawAiReply = cleanSuggestedReply_(decision.suggested_reply);
     const finalReply = isSilentSection
       ? ''
@@ -673,12 +786,15 @@ function runTriagePass_(options) {
       summary: summaryText,
       suggestedReply: finalReply,
       replyFromAi: Boolean(rawAiReply),
+      parcel: parcelData,
       skipArchive: false
     };
 
     allEntries.push(entry);
 
-    if (section === 'SILENT_LINKEDIN_POST') {
+    if (isParcelHandled) {
+      parcelEventEntries.push(entry);
+    } else if (section === 'SILENT_LINKEDIN_POST') {
       silentLinkedInItems.push(entry);
     } else if (section === 'SILENT_IGNORE') {
       silentIgnoredItems.push(entry);
@@ -689,12 +805,19 @@ function runTriagePass_(options) {
     }
   });
 
+  // 2b. Synchronizacja przesyłek do odbioru z zakładką „Przesyłki” w Google Sheets
+  const parcelSummary = CONFIG.PARCELS_ENABLED
+    ? syncParcelsFromTriageEntries_(parcelEventEntries, { dryRun: dryRun, runDate: startTime })
+    : createEmptyParcelSummary_();
+
   let archivedCount = 0;
   // Policzenie statystyk nowych widocznych sekcji przed ewentualnym scaleniem
   let counts = countReportGroups_(sectionBuckets);
 
-  // Jeśli wszystkie nowe maile trafiły wyłącznie do cichej archiwizacji -> nie wysyłaj pustego/zduplikowanego raportu
-  if (counts.visibleTotal === 0 && !dryRun && !CONFIG.SEND_EMPTY_SUMMARY) {
+  // Jeśli wszystkie nowe maile trafiły wyłącznie do cichej archiwizacji (i brak zmian w przesyłkach) -> nie wysyłaj raportu
+  const hasParcelChanges =
+    parcelSummary.added.length > 0 || parcelSummary.removed.length > 0;
+  if (counts.visibleTotal === 0 && !hasParcelChanges && !dryRun && !CONFIG.SEND_EMPTY_SUMMARY) {
     archivedCount = archiveClassified_(allEntries, labels, processedMap);
     PropertiesService.getScriptProperties().setProperty(PROP_KEYS.LAST_RUN_TS, String(startTime.getTime()));
     Logger.log(
@@ -758,6 +881,7 @@ function runTriagePass_(options) {
     silentLinkedInCount: silentLinkedInItems.length,
     silentIgnoredCount: silentIgnoredItems.length,
     skippedBlacklisted: skippedBlacklisted,
+    parcelSummary: parcelSummary,
     effectiveStartIso: dateWindow.effectiveStartIso,
     dryRun: dryRun,
     runDate: startTime,
@@ -886,6 +1010,7 @@ function mergeCarryOverFromActiveReport_(sectionBuckets, newThreadIds, blacklist
 }
 
 function resolveTriageLabelForSection_(section, labels) {
+  if (section === 'PARCEL_TRACKED' && labels.parcels) return labels.parcels;
   if (section.indexOf('IMPORTANT_') === 0) return labels.important;
   if (section === 'CURRENT_CALENDAR' || section === 'CURRENT_COURIER') return labels.current;
   if (section === 'CURRENT_SHOPPING' || section === 'CURRENT_OTHER' || section === 'FYI_WORTH_KNOWING') {
@@ -1097,12 +1222,16 @@ function fetchUnprocessedThreads_(processedMap, dateWindow, dryRun, lastRunTs) {
       }
 
       const rawBody = lastMsg.getPlainBody() || '';
+      const bodyLimit =
+        CONFIG.PARCELS_ENABLED && isLikelyParcelEmail_(subject, fromRaw, rawBody)
+          ? Math.max(CONFIG.MAX_BODY_CHARS, Number(CONFIG.PARCEL_BODY_CHARS) || 2200)
+          : CONFIG.MAX_BODY_CHARS;
       const cleanBody = rawBody
         .replace(/\r\n/g, '\n')
         .replace(/[ \t]+/g, ' ')
         .replace(/\n{3,}/g, '\n\n')
         .trim()
-        .slice(0, CONFIG.MAX_BODY_CHARS);
+        .slice(0, bodyLimit);
 
       const senderDomain = senderInfo.email.indexOf('@') !== -1
         ? '@' + senderInfo.email.split('@')[1].toLowerCase()
@@ -1305,9 +1434,59 @@ function classifyBatchWithGemini_(batch, apiKey, deadline) {
               type: 'string',
               description:
                 'WYMAGANA dla wszystkich widocznych sekcji (IMPORTANT_*, CURRENT_*, FYI_WORTH_KNOWING): krótka, naturalna, gotowa odpowiedź (2-4 zdania, maks. 320 znaków) dopasowana do treści i języka maila, zakończona "Pozdrawiam,\\nRoman". Puste "" wolno zwrócić WYŁĄCZNIE dla SILENT_LINKEDIN_POST i SILENT_IGNORE.'
+            },
+            parcel: {
+              type: 'object',
+              description:
+                'Ekstrakcja statusu przesyłki/odbioru zamówienia. Dla zwykłych maili ustaw event="NONE" i puste stringi.',
+              properties: {
+                event: {
+                  type: 'string',
+                  enum: ['NONE', 'READY_TO_PICKUP', 'OUT_FOR_DELIVERY', 'PICKED_UP'],
+                  description:
+                    'READY_TO_PICKUP = paczka umieszczona w Paczkomacie/automacie/punkcie lub zamówienie gotowe do odbioru w sklepie; OUT_FOR_DELIVERY = kurier wydał paczkę do doręczenia dzisiaj; PICKED_UP = potwierdzenie odbioru lub doręczenia paczki; NONE = brak zdarzenia odbioru/doręczenia (np. samo nadanie lub w drodze).'
+                },
+                category: {
+                  type: 'string',
+                  enum: [
+                    '',
+                    'PACZKOMAT_INPOST',
+                    'PACZKOMAT_ALLEGRO_ONE',
+                    'PACZKOMAT_ORLEN',
+                    'KURIER_BORSUCZA',
+                    'ODBIOR_W_SKLEPIE'
+                  ],
+                  description: 'Kategoria odbioru paczki (puste "" dla event="NONE").'
+                },
+                tracking_number: {
+                  type: 'string',
+                  description: 'Numer przesyłki (listu przewozowego) lub numer zamówienia do parowania z odbiorem.'
+                },
+                location: {
+                  type: 'string',
+                  description: 'Dokładna lokalizacja / kod automatu / nazwa punktu lub sklepu (np. "KRK123M, Borsucza 12", "Allegro One Box Zielonogórska", "Empik").'
+                },
+                pickup_code: {
+                  type: 'string',
+                  description: 'Kod odbioru / PIN skrytki (np. "482910") lub "" jeśli brak.'
+                },
+                sender: {
+                  type: 'string',
+                  description: 'Nazwa nadawcy lub sklepu (np. "Allegro", "x-kom", "Amazon").'
+                },
+                contents: {
+                  type: 'string',
+                  description: 'Krótko co jest w paczce / czego dotyczy zamówienie, jeśli wynika z maila (maks. 80 znaków), inaczej "".'
+                },
+                deadline: {
+                  type: 'string',
+                  description: 'Termin odbioru z automatu/sklepu (np. "do 27.12 18:00") lub "" jeśli brak.'
+                }
+              },
+              required: ['event', 'category', 'tracking_number', 'location', 'pickup_code', 'sender', 'contents', 'deadline']
             }
           },
-          required: ['thread_id', 'section', 'action_tag', 'summary', 'suggested_reply']
+          required: ['thread_id', 'section', 'action_tag', 'summary', 'suggested_reply', 'parcel']
         }
       }
     },
@@ -1461,6 +1640,13 @@ function buildSystemPrompt_() {
     '- `summary`: dokładnie 1 krótkie, konkretne zdanie po polsku (maks. 140 znaków), bez powtarzania tematu słowo w słowo.',
     '- `action_tag`: opcjonalnie krótki konkret (maks. 22 znaki) np. "do 14:00", "1 240 zł", "kod 482910", "05.12 17:00" — albo "" jeśli brak.',
     '- `suggested_reply`: OBOWIĄZKOWO NIEPUSTE dla KAŻDEJ widocznej sekcji (`IMPORTANT_*`, `CURRENT_*`, `FYI_WORTH_KNOWING`)! Napisz krótką, naturalną, uprzejmą gotową odpowiedź (2-4 zdania, maks. 320 znaków, w języku maila, z podpisem "Pozdrawiam,\\nRoman") dopasowaną do konkretnej treści maila — np. odpowiedź na pytanie/ustalenie, potwierdzenie odbioru informacji/faktury, pytanie o status zamówienia/reklamacji lub prośba o kontakt przed doręczeniem. Puste "" wolno zwrócić WYŁĄCZNIE dla `SILENT_LINKEDIN_POST` i `SILENT_IGNORE`.',
+    '- `parcel`: OBOWIĄZKOWY obiekt dla każdej wiadomości:',
+    '  • Jeśli mail dotyczy paczki CZEKAJĄCEJ NA ODBIÓR w Paczkomacie / automacie / punkcie lub zamówienia gotowego do odbioru w sklepie -> `event: "READY_TO_PICKUP"`.',
+    '  • Jeśli mail dotyczy przesyłki KURIERSKIEJ wydanej do doręczenia dzisiaj -> `event: "OUT_FOR_DELIVERY"`.',
+    '  • Jeśli mail potwierdza ODEBRANIE lub DORĘCZENIE paczki (np. "Paczka została odebrana", "Odebrałeś przesyłkę", "Przesyłka doręczona") -> `event: "PICKED_UP"`.',
+    '  • Dla wszystkich innych maili (w tym samo nadanie paczki, przygotowanie etykiety, „w drodze / w sortowni”, zwykłe zakupy) -> `event: "NONE"` i puste pola.',
+    '  • Dobierz dokładnie `category`: `PACZKOMAT_INPOST` (InPost Paczkomat), `PACZKOMAT_ALLEGRO_ONE` (Allegro One Box / Punkt), `PACZKOMAT_ORLEN` (Orlen Paczka), `KURIER_BORSUCZA` (kurier DPD/DHL/GLS/UPS/InPost Kurier/FedEx/Pocztex z doręczeniem na adres), `ODBIOR_W_SKLEPIE` (odbiór osobisty zamówienia w sklepie stacjonarnym).',
+    '  • Zawsze wyciągnij jak najdokładniej `tracking_number`, `pickup_code` (kod odbioru/PIN), `location` (punkt/adres), `sender` (nadawca/sklep), `contents` (co jest w paczce jeśli podano) oraz `deadline` (do kiedy odebrać).',
     '',
     'Zwróć wyłącznie poprawny JSON zgodny ze schematem.'
   ];
@@ -1605,6 +1791,12 @@ function sendSummaryEmail_(params) {
   const modeTag = params.dryRun ? ' [TEST]' : '';
   const c = params.counts;
 
+  const parcelSummary = params.parcelSummary || createEmptyParcelSummary_();
+  const parcelCountSuffix =
+    CONFIG.PARCELS_ENABLED && (parcelSummary.activeCount > 0 || parcelSummary.added.length > 0 || parcelSummary.removed.length > 0)
+      ? ' | Przesyłki: ' + parcelSummary.activeCount
+      : '';
+
   const subject =
     CONFIG.SUMMARY_SUBJECT_PREFIX +
     modeTag +
@@ -1614,7 +1806,8 @@ function sendSummaryEmail_(params) {
     c.important +
     ' | Bieżące: ' +
     c.current +
-    (c.fyi > 0 ? ' | Do wiad.: ' + c.fyi : '');
+    (c.fyi > 0 ? ' | Do wiad.: ' + c.fyi : '') +
+    parcelCountSuffix;
 
   const htmlBody = buildSummaryHtml_(params, timeStr);
   const plainBody = buildSummaryPlainText_(params, timeStr);
@@ -1644,6 +1837,10 @@ function buildSummaryHtml_(params, timeStr) {
     : '';
   const sheetId = getBlacklistSheetId_();
   const sheetUrl = sheetId ? buildSpreadsheetUrl_(sheetId) : '';
+  const parcelsWebUrl = webAppUrl
+    ? buildWebAppLink_(webAppUrl, { action: 'parcels', token: webAppToken })
+    : '';
+  const parcelSummary = params.parcelSummary || createEmptyParcelSummary_();
   const c = params.counts;
 
   const dryRunBanner = params.dryRun
@@ -1694,10 +1891,13 @@ function buildSummaryHtml_(params, timeStr) {
     metaParts.push('Czarna lista: ' + params.skippedBlacklisted);
   }
 
-  // Linki stopki + przycisk trybu zbiorczego
-  const bulkSelectUrl = webAppUrl
-    ? buildWebAppLink_(webAppUrl, { action: 'bulk', run: params.runId || '', token: webAppToken })
+  // Stały link do aktualnego raportu (priorytet: przyjazny alias PUBLIC_REPORT_URL np. Rebrandly;
+  // w przeciwnym razie stały URL Web App bez zmiennego parametru `run=`, zawsze ładujący najnowszy raport)
+  const publicReportUrl = getPublicReportUrl_();
+  const directLatestReportUrl = webAppUrl
+    ? buildWebAppLink_(webAppUrl, { action: 'bulk', token: webAppToken })
     : '';
+  const bulkSelectUrl = publicReportUrl || directLatestReportUrl;
 
   const footerLinks = [];
   if (bulkSelectUrl) {
@@ -1707,6 +1907,15 @@ function buildSummaryHtml_(params, timeStr) {
         '" target="_blank" rel="noopener noreferrer" ' +
         'style="display:inline-block;background:#edf5fd;color:#1a4d86;border:1px solid #c5ddf6;font-size:11px;font-weight:600;padding:4px 9px;border-radius:5px;text-decoration:none;margin-right:6px;">' +
         '&#9745; Zaznacz zbiorczo (Inbox / Blokada) ↗</a>'
+    );
+  }
+  if (CONFIG.PARCELS_ENABLED && parcelsWebUrl) {
+    footerLinks.push(
+      '<a href="' +
+        escapeHtml_(parcelsWebUrl) +
+        '" target="_blank" rel="noopener noreferrer" ' +
+        'style="display:inline-block;background:#f7f2e7;color:#6d5227;border:1px solid #e2d4ba;font-size:11px;font-weight:600;padding:4px 9px;border-radius:5px;text-decoration:none;margin-right:6px;">' +
+        'Przesyłki do odbioru (' + parcelSummary.activeCount + ') ↗</a>'
     );
   }
   if (sheetUrl) {
@@ -1782,8 +1991,13 @@ function buildSummaryHtml_(params, timeStr) {
       '" target="_blank" rel="noopener noreferrer" ' +
       'style="display:inline-block;background:#1a4d86;color:#ffffff;font-size:14px;font-weight:600;padding:12px 26px;border-radius:7px;text-decoration:none;letter-spacing:0.1px;">' +
       'Otwórz raport i zarządzaj wiadomościami &#8594;</a>' +
+      (publicReportUrl
+        ? '<div style="font-size:11px;color:#1a4d86;margin-top:8px;">Stały adres: <strong>' +
+          escapeHtml_(publicReportUrl.replace(/^https?:\/\//i, '')) +
+          '</strong></div>'
+        : '') +
       '<div style="font-size:11px;color:#94a3b8;margin-top:10px;">' +
-      'Na stronie raportu możesz zaznaczyć wybrane maile (przywrócić do Inbox / zablokować) oraz wysłać gotową odpowiedź AI.' +
+      'Na stronie raportu możesz zaznaczyć wybrane maile (przywrócić do Inbox / zablokować / nie obsługuj) oraz wysłać gotową odpowiedź AI.' +
       '</div>' +
       '</div>'
     : '<div style="padding:16px;">' +
@@ -1826,6 +2040,7 @@ function buildSummaryHtml_(params, timeStr) {
     '<tr><td style="padding:10px 14px 6px 14px;background:#ffffff;">' +
     dryRunBanner +
     mainActionCardHtml +
+    renderParcelSummaryCardHtml_(parcelSummary, parcelsWebUrl, sheetUrl) +
     '</td></tr>' +
     // Zwarty pasek stopki
     '<tr><td style="padding:10px 18px 12px 18px;background:#fafbfc;border-top:1px solid #eef1f5;font-size:10.5px;color:#64748b;line-height:1.45;">' +
@@ -2029,6 +2244,7 @@ function buildSummaryPlainText_(params, timeStr) {
   const sheetId = getBlacklistSheetId_();
   const sheetUrl = sheetId ? buildSpreadsheetUrl_(sheetId) : '';
   const webAppUrl = getWebAppUrl_();
+  const publicReportUrl = getPublicReportUrl_();
   const c = params.counts;
 
   const lines = [
@@ -2071,8 +2287,34 @@ function buildSummaryPlainText_(params, timeStr) {
     lines.push('');
   });
 
+  if (CONFIG.PARCELS_ENABLED && params.parcelSummary) {
+    const ps = params.parcelSummary;
+    if (ps.activeCount > 0 || ps.added.length > 0 || ps.removed.length > 0) {
+      lines.push('=== PRZESYŁKI DO ODBIORU (aktywnych: ' + ps.activeCount + ') ===');
+      if (ps.added.length > 0) {
+        lines.push('Dodano do listy (+' + ps.added.length + '):');
+        ps.added.forEach(function (p) {
+          lines.push('  + [' + p.categoryTitle + '] ' + (p.pickupCode ? 'Kod: ' + p.pickupCode + ' | ' : '') + (p.sender || p.location || p.trackingNumber));
+        });
+      }
+      if (ps.removed.length > 0) {
+        lines.push('Usunięto / odebrano (-' + ps.removed.length + '):');
+        ps.removed.forEach(function (p) {
+          lines.push('  - [' + p.categoryTitle + '] ' + (p.sender || p.location || p.trackingNumber));
+        });
+      }
+      if (webAppUrl) {
+        lines.push('Lista przesyłek (Web App): ' + buildWebAppLink_(webAppUrl, { action: 'parcels', token: getOrCreateWebAppToken_() }));
+      }
+      if (ps.tabUrl) {
+        lines.push('Arkusz Przesyłki (Google Sheets): ' + ps.tabUrl);
+      }
+      lines.push('');
+    }
+  }
+
+  if (publicReportUrl || webAppUrl) lines.push('Aktualny raport (Web App): ' + (publicReportUrl || webAppUrl));
   if (sheetUrl) lines.push('Arkusz czarnej listy (Google Sheets): ' + sheetUrl);
-  if (webAppUrl) lines.push('Panel czarnej listy (Web App): ' + webAppUrl);
 
   return lines.filter(function (l) { return l !== null; }).join('\n');
 }
@@ -2097,6 +2339,7 @@ function ensureLabelsExist_() {
     important: getOrCreateLabel_(CONFIG.LABELS.IMPORTANT),
     current: getOrCreateLabel_(CONFIG.LABELS.CURRENT),
     fyi: getOrCreateLabel_(CONFIG.LABELS.FYI),
+    parcels: getOrCreateLabel_(CONFIG.LABELS.PARCELS),
     silent: getOrCreateLabel_(CONFIG.LABELS.SILENT),
     manual: getOrCreateLabel_(CONFIG.LABELS.MANUAL),
     dismissed: getOrCreateLabel_(CONFIG.LABELS.DISMISSED),
@@ -2678,12 +2921,11 @@ function doGet(e) {
   const isOwnerSession = Boolean(activeEmail && ownerEmail && activeEmail === ownerEmail);
 
   if (!isOwnerSession && params.token !== expectedToken) {
-    return HtmlService.createHtmlOutput(
-      buildWebAppPage_(
-        'Brak dostępu',
-        '<div class="alert alert-err">Nieprawidłowy lub brakujący token dostępu. Otwórz panel za pomocą przycisku w raporcie <strong>Gmail AI Triage</strong>.</div>'
-      )
-    ).setTitle('Gmail AI Triage — Brak dostępu');
+    return createWebAppOutput_(
+      'Brak dostępu',
+      'Gmail AI Triage — Brak dostępu',
+      '<div class="alert alert-err">Nieprawidłowy lub brakujący token dostępu. Otwórz panel za pomocą przycisku w raporcie <strong>Gmail AI Triage</strong> lub zaloguj się na konto właściciela Google.</div>'
+    );
   }
 
   // Automatyczne podpięcie WEB_APP_URL przy pierwszym otwarciu produkcyjnego adresu /exec
@@ -2698,14 +2940,58 @@ function doGet(e) {
   }
 
   const webAppUrl = getWebAppUrl_() || serviceUrl || '';
-  const action = (params.action || 'manage').toLowerCase();
+  // Domyślny widok gołego adresu /exec = ZAWSZE najnowszy aktualny raport (bulk)
+  const action = (params.action || 'bulk').toLowerCase();
   let noticeHtml = autoConnectNotice;
+
+  // PODGLĄD I ZARZĄDZANIE LISTĄ PRZESYŁEK DO ODBIORU (MOBILNY WIDOK WEB APP + GOOGLE SHEETS)
+  if (
+    action === 'parcels' ||
+    action === 'parcel_picked_up' ||
+    action === 'parcel_restore' ||
+    action === 'parcel_add'
+  ) {
+    if (action === 'parcel_picked_up' && params.pid) {
+      const res = markParcelStatusById_(String(params.pid).trim(), 'Odebrana');
+      noticeHtml += res.ok
+        ? '<div class="alert alert-ok">Oznaczono jako odebraną: <strong>' +
+          escapeHtml_(res.label || params.pid) +
+          '</strong>. <a class="link" target="_top" href="' +
+          escapeHtml_(buildWebAppLink_(webAppUrl, { action: 'parcel_restore', pid: params.pid, token: expectedToken })) +
+          '"><strong>Cofnij</strong></a></div>'
+        : '<div class="alert alert-info">Nie znaleziono przesyłki o ID <code>' + escapeHtml_(params.pid) + '</code>.</div>';
+    } else if (action === 'parcel_restore' && params.pid) {
+      const res = markParcelStatusById_(String(params.pid).trim(), 'Do odbioru');
+      noticeHtml += res.ok
+        ? '<div class="alert alert-ok">Przywrócono na listę do odbioru: <strong>' + escapeHtml_(res.label || params.pid) + '</strong>.</div>'
+        : '<div class="alert alert-info">Nie znaleziono przesyłki o ID <code>' + escapeHtml_(params.pid) + '</code>.</div>';
+    } else if (action === 'parcel_add') {
+      const addRes = addManualParcelEntry_({
+        category: params.category || 'PACZKOMAT_INPOST',
+        location: params.location || '',
+        pickupCode: params.pickup_code || '',
+        sender: params.sender || '',
+        contents: params.contents || '',
+        trackingNumber: params.tracking || '',
+        deadline: params.deadline || ''
+      });
+      noticeHtml += addRes.ok
+        ? '<div class="alert alert-ok">Dodano przesyłkę do listy: <strong>' + escapeHtml_(addRes.label) + '</strong>.</div>'
+        : '<div class="alert alert-err">Nie udało się dodać przesyłki: ' + escapeHtml_(addRes.error || 'brak danych') + '</div>';
+    }
+
+    return createWebAppOutput_(
+      'Przesyłki do odbioru',
+      'Gmail AI Triage — Przesyłki do odbioru',
+      renderParcelsPageBody_(webAppUrl, expectedToken, noticeHtml)
+    );
+  }
 
   // PODGLĄD KONKRETNEGO EMAILA W WEB APP (DZIAŁA NIEZAWODNIE NA TELEFONIE I DESKTOPIE)
   if (action === 'view') {
     const threadId = String(params.tid || params.threadId || '').trim();
     const runId = String(params.run || '').trim();
-    const backUrl = buildWebAppLink_(webAppUrl, { action: 'bulk', run: runId, token: expectedToken });
+    const backUrl = buildWebAppLink_(webAppUrl, { action: 'bulk', run: runId || '', token: expectedToken });
 
     if (!threadId) {
       noticeHtml += '<div class="alert alert-err">Brak identyfikatora wątku do wyświetlenia.</div>';
@@ -2725,12 +3011,11 @@ function doGet(e) {
             }
           }
         }
-        return HtmlService.createHtmlOutput(
-          buildWebAppPage_(
-            thread.getFirstMessageSubject() || 'Podgląd wiadomości',
-            renderThreadReaderBody_(webAppUrl, expectedToken, thread, snapItem, backUrl, noticeHtml)
-          )
-        ).setTitle('Gmail AI Triage — Podgląd wiadomości');
+        return createWebAppOutput_(
+          thread.getFirstMessageSubject() || 'Podgląd wiadomości',
+          'Gmail AI Triage — Podgląd wiadomości',
+          renderThreadReaderBody_(webAppUrl, expectedToken, thread, snapItem, backUrl, noticeHtml)
+        );
       } catch (err) {
         noticeHtml += '<div class="alert alert-err">Nie udało się otworzyć wiadomości: ' + escapeHtml_(err.message) + '</div>';
       }
@@ -2855,12 +3140,11 @@ function doGet(e) {
       }
     }
 
-    return HtmlService.createHtmlOutput(
-      buildWebAppPage_(
-        'Zaznacz zbiorczo — Gmail AI Triage',
-        renderBulkSelectBody_(webAppUrl, expectedToken, snapshot, runId, noticeHtml, doneIds)
-      )
-    ).setTitle('Gmail AI Triage — Zaznacz zbiorczo');
+    return createWebAppOutput_(
+      'Gmail AI Triage — Aktualny raport',
+      'Gmail AI Triage — Aktualny raport',
+      renderBulkSelectBody_(webAppUrl, expectedToken, snapshot, runId, noticeHtml, doneIds)
+    );
   }
 
   // PRZYWRÓCENIE WĄTKU DO INBOX I WYŁĄCZENIE Z OBSŁUGI TRIAGE (ETYKIETA AI-Triage/Recznie)
@@ -2913,8 +3197,7 @@ function doGet(e) {
           '">← Panel czarnej listy</a></div>' +
           '</div>';
 
-        return HtmlService.createHtmlOutput(buildWebAppPage_('Przywrócono do Inbox', body))
-          .setTitle('Gmail AI Triage — Przywrócono do Inbox');
+        return createWebAppOutput_('Przywrócono do Inbox', 'Gmail AI Triage — Przywrócono do Inbox', body);
       } catch (err) {
         noticeHtml +=
           '<div class="alert alert-err">Nie udało się przywrócić wątku do Inbox: ' +
@@ -3006,8 +3289,7 @@ function doGet(e) {
         '">← Przejdź do pełnej czarnej listy</a></div>' +
         '</div>';
 
-      return HtmlService.createHtmlOutput(buildWebAppPage_('Zablokowano adres', body))
-        .setTitle('Gmail AI Triage — Zablokowano adres');
+      return createWebAppOutput_('Zablokowano adres', 'Gmail AI Triage — Zablokowano adres', body);
     }
   }
 
@@ -3047,8 +3329,7 @@ function doGet(e) {
       '">← Przejdź do pełnej czarnej listy</a></div>' +
       '</div>';
 
-    return HtmlService.createHtmlOutput(buildWebAppPage_('Dodaj do czarnej listy', body))
-      .setTitle('Gmail AI Triage — Dodaj do czarnej listy');
+    return createWebAppOutput_('Dodaj do czarnej listy', 'Gmail AI Triage — Dodaj do czarnej listy', body);
   }
 
   if (action === 'create_sheet') {
@@ -3115,9 +3396,11 @@ function doGet(e) {
         '</strong>.</div>';
   }
 
-  return HtmlService.createHtmlOutput(
-    buildWebAppPage_('Czarna lista triage', renderBlacklistManagerBody_(webAppUrl, expectedToken, noticeHtml))
-  ).setTitle('Gmail AI Triage — Czarna lista');
+  return createWebAppOutput_(
+    'Czarna lista triage',
+    'Gmail AI Triage — Czarna lista',
+    renderBlacklistManagerBody_(webAppUrl, expectedToken, noticeHtml)
+  );
 }
 
 function renderBlacklistManagerBody_(webAppUrl, token, noticeHtml) {
@@ -3196,9 +3479,11 @@ function renderBlacklistManagerBody_(webAppUrl, token, noticeHtml) {
   }
 
   const activeCount = entries.filter(function (e) { return e.active; }).length;
+  const latestReportUrl = buildWebAppLink_(webAppUrl, { action: 'bulk', token: token });
 
   return (
     noticeHtml +
+    '<div style="margin-bottom:10px;"><a class="link" target="_top" href="' + escapeHtml_(latestReportUrl) + '">← Wróć do aktualnego raportu</a></div>' +
     '<div class="card">' +
     '<div class="eyebrow">Gmail AI Triage · Zarządzanie domenami i adresami</div>' +
     '<h2>Czarna lista raportów</h2>' +
@@ -3266,6 +3551,17 @@ function getDeployedServiceExecUrl_() {
   } catch (e) {
     return '';
   }
+}
+
+function createWebAppOutput_(pageTitle, browserTitle, bodyHtml) {
+  return HtmlService.createHtmlOutput(buildWebAppPage_(pageTitle, bodyHtml))
+    .setTitle(browserTitle || pageTitle || 'Gmail AI Triage')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+function getPublicReportUrl_() {
+  const propUrl = PropertiesService.getScriptProperties().getProperty(PROP_KEYS.PUBLIC_REPORT_URL);
+  return (propUrl || CONFIG.PUBLIC_REPORT_URL || '').trim();
 }
 
 function getWebAppUrl_() {
@@ -3344,9 +3640,17 @@ function saveReportSnapshot_(sectionBuckets, runDate) {
   const payload = { runId: runId, time: timeLabel, items: items };
 
   try {
-    CacheService.getScriptCache().put('TRIAGE_RUN_' + runId, JSON.stringify(payload), 21600);
+    const cache = CacheService.getScriptCache();
+    cache.put('TRIAGE_RUN_' + runId, JSON.stringify(payload), 21600);
+    cache.put('TRIAGE_LATEST_RUN_ID', runId, 21600);
   } catch (err) {
     Logger.log('Ostrzeżenie: zapis migawki do CacheService nie powiódł się: %s', err.message);
+  }
+
+  try {
+    PropertiesService.getScriptProperties().setProperty(PROP_KEYS.LAST_RUN_ID, runId);
+  } catch (err) {
+    Logger.log('Ostrzeżenie: zapis LAST_RUN_ID nie powiódł się: %s', err.message);
   }
 
   // Zapasowy zapis najnowszego raportu w ScriptProperties (przycinany bezpiecznie < 8400 B)
@@ -3402,10 +3706,30 @@ function saveReportSnapshot_(sectionBuckets, runDate) {
   return runId;
 }
 
+function getLatestRunId_() {
+  try {
+    const cachedId = CacheService.getScriptCache().get('TRIAGE_LATEST_RUN_ID');
+    if (cachedId) return String(cachedId).trim();
+  } catch (e) {
+    // fallback do ScriptProperties
+  }
+  try {
+    const propId = PropertiesService.getScriptProperties().getProperty(PROP_KEYS.LAST_RUN_ID);
+    if (propId) return String(propId).trim();
+  } catch (e) {
+    // ignoruj
+  }
+  return '';
+}
+
 function loadReportSnapshot_(runId) {
-  if (runId) {
+  const effectiveRunId = (runId && String(runId).toLowerCase() !== 'latest')
+    ? String(runId).trim()
+    : getLatestRunId_();
+
+  if (effectiveRunId) {
     try {
-      const cached = CacheService.getScriptCache().get('TRIAGE_RUN_' + runId);
+      const cached = CacheService.getScriptCache().get('TRIAGE_RUN_' + effectiveRunId);
       if (cached) {
         return JSON.parse(cached);
       }
@@ -3445,7 +3769,7 @@ function removeThreadsFromSnapshot_(runId, threadIds, currentSnapshot) {
     })
   };
 
-  const targetRunId = runId || snap.runId || '';
+  const targetRunId = (runId && String(runId).toLowerCase() !== 'latest') ? runId : (snap.runId || getLatestRunId_() || '');
   if (targetRunId) {
     try {
       CacheService.getScriptCache().put('TRIAGE_RUN_' + targetRunId, JSON.stringify(updated), 21600);
@@ -3477,6 +3801,9 @@ function removeThreadsFromSnapshot_(runId, threadIds, currentSnapshot) {
 
 function renderBulkSelectBody_(webAppUrl, token, snapshot, runId, noticeHtml, doneIds) {
   const manageUrl = buildWebAppLink_(webAppUrl, { action: 'manage', token: token });
+  const parcelsUrl = buildWebAppLink_(webAppUrl, { action: 'parcels', token: token });
+  const activeParcelCount = CONFIG.PARCELS_ENABLED ? getActiveParcelCountSafe_() : 0;
+  const refreshLatestUrl = buildWebAppLink_(webAppUrl, { action: 'bulk', token: token });
 
   if (!snapshot || !Array.isArray(snapshot.items)) {
     return (
@@ -3485,7 +3812,12 @@ function renderBulkSelectBody_(webAppUrl, token, snapshot, runId, noticeHtml, do
       '<div class="eyebrow">Gmail AI Triage · Tryb zbiorczy</div>' +
       '<h2>Brak zapisanych wiadomości do zaznaczenia</h2>' +
       '<p class="muted">Migawka tego raportu wygasła lub nie została jeszcze wygenerowana. Otwórz tryb zbiorczy z najnowszego raportu email.</p>' +
-      '<a class="link" target="_top" href="' + escapeHtml_(manageUrl) + '">← Panel czarnej listy</a>' +
+      '<div class="btn-row">' +
+      (CONFIG.PARCELS_ENABLED
+        ? '<a class="btn btn-secondary" target="_top" href="' + escapeHtml_(parcelsUrl) + '">Przesyłki do odbioru (' + activeParcelCount + ')</a>'
+        : '') +
+      '<a class="btn btn-ghost" target="_top" href="' + escapeHtml_(manageUrl) + '">Panel czarnej listy</a>' +
+      '</div>' +
       '</div>'
     );
   }
@@ -3600,7 +3932,11 @@ function renderBulkSelectBody_(webAppUrl, token, snapshot, runId, noticeHtml, do
     '<h2 style="margin-bottom:3px;">Wiadomości z raportu (' + escapeHtml_(snapshot.time || '') + ')</h2>' +
     '<p class="muted" style="margin:0;">Zaznacz maile do zbiorczej archiwizacji, przywrócenia do Inbox lub blokady, albo kliknij <strong>&#8617; Odpowiedz</strong>, aby otworzyć gotową odpowiedź AI.</p>' +
     '</div>' +
-    '<div style="display:flex;gap:6px;">' +
+    '<div style="display:flex;flex-wrap:wrap;gap:6px;">' +
+    (CONFIG.PARCELS_ENABLED
+      ? '<a target="_top" href="' + escapeHtml_(parcelsUrl) + '" class="btn btn-sm btn-secondary" title="Otwórz listę przesyłek do odbioru">Przesyłki (' + activeParcelCount + ')</a>'
+      : '') +
+    '<a target="_top" href="' + escapeHtml_(refreshLatestUrl) + '" class="btn btn-sm btn-primary" title="Załaduj najnowszą wersję raportu">&#8635; Odśwież</a>' +
     '<button type="button" onclick="toggleAllBulk(true)" class="btn btn-sm btn-ghost">Zaznacz wszystko</button>' +
     '<button type="button" onclick="toggleAllBulk(false)" class="btn btn-sm btn-ghost">Odznacz</button>' +
     '</div>' +
@@ -3764,6 +4100,821 @@ function renderThreadReaderBody_(webAppUrl, token, thread, snapItem, backUrl, no
     '  if(!isMobile)return;' +
     '  var replyLinks=document.querySelectorAll("a.js-reply-link");' +
     '  for(var j=0;j<replyLinks.length;j++){var r=replyLinks[j].getAttribute("data-mobile-href");if(r){replyLinks[j].setAttribute("href",r);replyLinks[j].removeAttribute("target");}}' +
+    '})();' +
+    '</script>'
+  );
+}
+
+
+// ============================================================================
+// MODUŁ PRZESYŁEK DO ODBIORU (GOOGLE SHEETS + MOBILNY WIDOK WEB APP)
+// ============================================================================
+
+const PARCEL_SHEET_HEADERS_ = [
+  'ID',
+  'Status',
+  'Kategoria',
+  'Lokalizacja / Punkt',
+  'Kod odbioru',
+  'Nadawca',
+  'Zawartość / Zamówienie',
+  'Nr przesyłki / zam.',
+  'Termin odbioru',
+  'Data dodania',
+  'Data odbioru',
+  'Thread ID'
+];
+
+function createEmptyParcelSummary_() {
+  return {
+    added: [],
+    removed: [],
+    updated: [],
+    activeCount: 0,
+    tabUrl: ''
+  };
+}
+
+function getParcelCategoryMeta_(categoryKey) {
+  const key = String(categoryKey || '').toUpperCase().trim();
+  for (let i = 0; i < PARCEL_CATEGORIES.length; i++) {
+    if (PARCEL_CATEGORIES[i].key === key) {
+      return PARCEL_CATEGORIES[i];
+    }
+  }
+  return PARCEL_CATEGORIES[PARCEL_CATEGORIES.length - 1];
+}
+
+function getParcelCategoryKeyByTitle_(title) {
+  const clean = String(title || '').trim().toLowerCase();
+  for (let i = 0; i < PARCEL_CATEGORIES.length; i++) {
+    if (PARCEL_CATEGORIES[i].title.toLowerCase() === clean || PARCEL_CATEGORIES[i].key.toLowerCase() === clean) {
+      return PARCEL_CATEGORIES[i].key;
+    }
+  }
+  if (clean.indexOf('inpost') !== -1) return 'PACZKOMAT_INPOST';
+  if (clean.indexOf('allegro') !== -1) return 'PACZKOMAT_ALLEGRO_ONE';
+  if (clean.indexOf('orlen') !== -1) return 'PACZKOMAT_ORLEN';
+  if (clean.indexOf('kurier') !== -1) return 'KURIER_BORSUCZA';
+  return 'ODBIOR_W_SKLEPIE';
+}
+
+/**
+ * Szybka heurystyka określająca, czy warto przekazać dłuższy fragment treści maila
+ * (CONFIG.PARCEL_BODY_CHARS) do Gemini, aby nie uciąć kodu odbioru ani numeru paczki.
+ */
+function isLikelyParcelEmail_(subject, fromRaw, rawBody) {
+  const hay = [subject || '', fromRaw || '', (rawBody || '').slice(0, 600)].join(' ').toLowerCase();
+  return /inpost|paczkomat|allegro\s*one|one\s*box|orlen\s*paczk|dpd|dhl|gls|ups|fedex|pocztex|przesy[łl]k|paczk[aęi]|kod\s*odbioru|gotow[ae]\s*do\s*odbioru|czeka\s*na\s*odbi[óo]r|odebran[ae]|dor[ęe]czon|w\s*dor[ęe]czeniu/i.test(hay);
+}
+
+function normalizeTrackingKey_(raw) {
+  return String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').trim();
+}
+
+function inferParcelCategoryFromItem_(item) {
+  const hay = [
+    item && item.subject ? item.subject : '',
+    item && item.from ? item.from : '',
+    item && item.snippet ? item.snippet : ''
+  ].join(' ').toLowerCase();
+
+  if (/allegro\s*one|one\s*box|zielonog[óo]rsk/i.test(hay)) return 'PACZKOMAT_ALLEGRO_ONE';
+  if (/orlen\s*paczk|automat\s*orlen/i.test(hay)) return 'PACZKOMAT_ORLEN';
+  if (/paczkomat|inpost/i.test(hay)) {
+    if (/kurier\s*inpost|dor[ęe]czy\s*kurier/i.test(hay) && !/paczkomat/i.test(hay)) {
+      return 'KURIER_BORSUCZA';
+    }
+    return 'PACZKOMAT_INPOST';
+  }
+  if (/kurier|dpd|dhl|gls|ups|fedex|pocztex|wydan[ae]\s*do\s*dor[ęe]czenia/i.test(hay)) {
+    return 'KURIER_BORSUCZA';
+  }
+  return 'ODBIOR_W_SKLEPIE';
+}
+
+function extractFallbackPickupCode_(text) {
+  const s = String(text || '');
+  const labeled = s.match(/(?:kod\s*(?:odbioru|pin|do\s*skrytki)|pin)\s*[:#\-]?\s*(\d{4,8})\b/i);
+  return labeled ? labeled[1] : '';
+}
+
+function extractFallbackTrackingNumber_(text) {
+  const s = String(text || '');
+  const inpostMatch = s.match(/\b(6\d{23})\b/);
+  if (inpostMatch) return inpostMatch[1];
+  const allegroMatch = s.match(/\b(A00[A-Z0-9]{7,12})\b/i);
+  if (allegroMatch) return allegroMatch[1].toUpperCase();
+  const labeled = s.match(/(?:numer\s*(?:przesy[łl]ki|paczki|zam[óo]wienia)|nr\s*(?:przesy[łl]ki|paczki|zam[óo]wienia))\s*[:#\-]?\s*([A-Z0-9\-\/]{6,28})/i);
+  return labeled ? labeled[1].trim() : '';
+}
+
+/**
+ * Normalizuje obiekt `parcel` zwrócony przez Gemini + uzupełnia ewentualne braki regexami.
+ */
+function normalizeParcelDecision_(rawParcel, item) {
+  if (!rawParcel || typeof rawParcel !== 'object') {
+    return { event: 'NONE' };
+  }
+  const event = String(rawParcel.event || 'NONE').toUpperCase().trim();
+  const validEvents = ['NONE', 'READY_TO_PICKUP', 'OUT_FOR_DELIVERY', 'PICKED_UP'];
+  if (validEvents.indexOf(event) === -1 || event === 'NONE') {
+    return { event: 'NONE' };
+  }
+
+  const rawCat = String(rawParcel.category || '').toUpperCase().trim();
+  const validCats = PARCEL_CATEGORIES.map(function (c) { return c.key; });
+  const category = validCats.indexOf(rawCat) !== -1 ? rawCat : inferParcelCategoryFromItem_(item);
+  const catMeta = getParcelCategoryMeta_(category);
+
+  const combinedText = [item && item.subject ? item.subject : '', item && item.snippet ? item.snippet : ''].join('\n');
+  const trackingNumber = String(rawParcel.tracking_number || '').trim() || extractFallbackTrackingNumber_(combinedText);
+  const pickupCode = String(rawParcel.pickup_code || '').trim() || (event === 'READY_TO_PICKUP' ? extractFallbackPickupCode_(combinedText) : '');
+  const location = String(rawParcel.location || '').trim() || catMeta.title;
+  const sender = String(rawParcel.sender || '').trim() || (item && item.senderName ? item.senderName : '');
+  const contents = String(rawParcel.contents || '').trim();
+  const deadline = String(rawParcel.deadline || '').trim();
+
+  return {
+    event: event,
+    category: category,
+    categoryTitle: catMeta.title,
+    trackingNumber: truncate_(trackingNumber, 40),
+    location: truncate_(location, 90),
+    pickupCode: truncate_(pickupCode, 24),
+    sender: truncate_(sender, 60),
+    contents: truncate_(contents, 100),
+    deadline: truncate_(deadline, 40)
+  };
+}
+
+/**
+ * Podłącza (i opcjonalnie tworzy) zakładkę „Przesyłki” w tym samym Arkuszu Google co czarna lista.
+ */
+function ensureParcelsSheetConnected_(options) {
+  const createIfMissing = Boolean(options && options.createIfMissing);
+  const baseCtx = ensureBlacklistSheetConnected_({ createIfMissing: createIfMissing });
+  if (!baseCtx || !baseCtx.spreadsheet) {
+    return null;
+  }
+
+  const ss = baseCtx.spreadsheet;
+  const tabName = CONFIG.PARCELS_SHEET_NAME || 'Przesyłki';
+  let sheet = ss.getSheetByName(tabName);
+  let created = false;
+
+  if (!sheet) {
+    if (!createIfMissing) {
+      return null;
+    }
+    sheet = ss.insertSheet(tabName);
+    created = true;
+  }
+
+  initializeParcelsSheetLayout_(sheet);
+
+  const rows = readParcelRows_(sheet);
+  const activeCount = rows.filter(function (r) { return isParcelStatusActive_(r.status); }).length;
+  const tabUrl = buildSpreadsheetUrl_(baseCtx.sheetId) + '#gid=' + sheet.getSheetId();
+
+  return {
+    spreadsheet: ss,
+    sheet: sheet,
+    sheetId: baseCtx.sheetId,
+    tabUrl: tabUrl,
+    created: created,
+    activeCount: activeCount
+  };
+}
+
+function initializeParcelsSheetLayout_(sheet) {
+  const firstCell = String(sheet.getRange(1, 1).getValue() || '').trim();
+  if (firstCell) {
+    return;
+  }
+
+  sheet.getRange(1, 1, 1, PARCEL_SHEET_HEADERS_.length).setValues([PARCEL_SHEET_HEADERS_]);
+  sheet
+    .getRange(1, 1, 1, PARCEL_SHEET_HEADERS_.length)
+    .setBackground('#f7f2e7')
+    .setFontColor('#6d5227')
+    .setFontWeight('bold')
+    .setVerticalAlignment('middle');
+  sheet.setRowHeight(1, 30);
+  sheet.setFrozenRows(1);
+
+  const widths = [110, 105, 220, 210, 110, 160, 210, 190, 130, 130, 130, 150];
+  widths.forEach(function (w, idx) {
+    sheet.setColumnWidth(idx + 1, w);
+  });
+}
+
+function isParcelStatusActive_(status) {
+  const s = String(status || '').trim().toLowerCase();
+  return s === 'do odbioru' || s === 'w doręczeniu' || s === 'w doreczeniu';
+}
+
+function readParcelRows_(sheet) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) {
+    return [];
+  }
+  const values = sheet.getRange(2, 1, lastRow - 1, PARCEL_SHEET_HEADERS_.length).getValues();
+  const rows = [];
+
+  for (let i = 0; i < values.length; i++) {
+    const row = values[i];
+    const id = String(row[0] || '').trim();
+    const status = String(row[1] || '').trim();
+    const categoryTitle = String(row[2] || '').trim();
+    if (!id && !status && !categoryTitle) continue;
+
+    const catKey = getParcelCategoryKeyByTitle_(categoryTitle);
+    const catMeta = getParcelCategoryMeta_(catKey);
+
+    rows.push({
+      rowNumber: i + 2,
+      id: id || ('ROW-' + (i + 2)),
+      status: status || 'Do odbioru',
+      category: catKey,
+      categoryTitle: categoryTitle || catMeta.title,
+      location: String(row[3] || '').trim(),
+      pickupCode: String(row[4] || '').trim(),
+      sender: String(row[5] || '').trim(),
+      contents: String(row[6] || '').trim(),
+      trackingNumber: String(row[7] || '').trim(),
+      deadline: String(row[8] || '').trim(),
+      addedAt: String(row[9] || '').trim(),
+      pickedUpAt: String(row[10] || '').trim(),
+      threadId: String(row[11] || '').trim()
+    });
+  }
+
+  return rows;
+}
+
+function appendParcelRow_(sheet, rec) {
+  const nextRow = Math.max(2, sheet.getLastRow() + 1);
+  sheet.getRange(nextRow, 1, 1, PARCEL_SHEET_HEADERS_.length).setValues([[
+    rec.id,
+    rec.status,
+    rec.categoryTitle,
+    rec.location || '',
+    rec.pickupCode ? "'" + rec.pickupCode : '',
+    rec.sender || '',
+    rec.contents || '',
+    rec.trackingNumber ? "'" + rec.trackingNumber : '',
+    rec.deadline || '',
+    rec.addedAt || '',
+    rec.pickedUpAt || '',
+    rec.threadId || ''
+  ]]);
+  return nextRow;
+}
+
+function findMatchingActiveParcelRow_(rows, parcel) {
+  const activeRows = rows.filter(function (r) { return isParcelStatusActive_(r.status); });
+  const targetTrack = normalizeTrackingKey_(parcel.trackingNumber);
+
+  // 1. Dopasowanie po numerze przesyłki / zamówienia
+  if (targetTrack && targetTrack.length >= 5) {
+    for (let i = 0; i < activeRows.length; i++) {
+      const rowTrack = normalizeTrackingKey_(activeRows[i].trackingNumber);
+      if (rowTrack && (rowTrack === targetTrack || rowTrack.indexOf(targetTrack) !== -1 || targetTrack.indexOf(rowTrack) !== -1)) {
+        return activeRows[i];
+      }
+    }
+  }
+
+  // 2. Dopasowanie po kodzie odbioru w tej samej kategorii
+  const targetCode = String(parcel.pickupCode || '').trim();
+  if (targetCode && targetCode.length >= 4) {
+    for (let i = 0; i < activeRows.length; i++) {
+      if (activeRows[i].category === parcel.category && String(activeRows[i].pickupCode || '').trim() === targetCode) {
+        return activeRows[i];
+      }
+    }
+  }
+
+  // 3. Dla PICKED_UP bez numeru przesyłki: jeśli w danej kategorii jest dokładnie 1 otwarta paczka od tego samego nadawcy (lub ogółem 1)
+  if (parcel.event === 'PICKED_UP') {
+    const sameCat = activeRows.filter(function (r) { return r.category === parcel.category; });
+    const targetSender = String(parcel.sender || '').trim().toLowerCase();
+    if (targetSender) {
+      const sameSender = sameCat.filter(function (r) {
+        return r.sender && r.sender.toLowerCase().indexOf(targetSender) !== -1;
+      });
+      if (sameSender.length === 1) {
+        return sameSender[0];
+      }
+    }
+    if (!targetTrack && sameCat.length === 1) {
+      return sameCat[0];
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Synchronizuje wykryte zdarzenia przesyłkowe z bieżącego przebiegu triage z zakładką „Przesyłki”.
+ * Zwraca podsumowanie zmian: { added: [], removed: [], updated: [], activeCount: number, tabUrl: string }.
+ */
+function syncParcelsFromTriageEntries_(parcelEntries, options) {
+  const dryRun = Boolean(options && options.dryRun);
+  const runDate = (options && options.runDate) || new Date();
+  const summary = createEmptyParcelSummary_();
+
+  const sortedEntries = (parcelEntries || []).slice().sort(function (a, b) {
+    const ta = a && a.item && a.item.date ? a.item.date.getTime() : 0;
+    const tb = b && b.item && b.item.date ? b.item.date.getTime() : 0;
+    return ta - tb;
+  });
+
+  const lock =
+    typeof LockService !== 'undefined' && LockService && typeof LockService.getScriptLock === 'function'
+      ? LockService.getScriptLock()
+      : null;
+  if (lock) lock.tryLock(8000);
+  try {
+    const needSheetCreate = !dryRun && sortedEntries.length > 0;
+    const ctx = ensureParcelsSheetConnected_({ createIfMissing: needSheetCreate });
+    if (!ctx || !ctx.sheet) {
+      // Brak zakładki w dryRun lub brak przesyłek
+      sortedEntries.forEach(function (entry) {
+        if (!entry || !entry.parcel) return;
+        if (entry.parcel.event === 'READY_TO_PICKUP' || entry.parcel.event === 'OUT_FOR_DELIVERY') {
+          summary.added.push(entry.parcel);
+        } else if (entry.parcel.event === 'PICKED_UP') {
+          summary.removed.push(entry.parcel);
+        }
+      });
+      summary.activeCount = summary.added.length;
+      return summary;
+    }
+
+    summary.tabUrl = ctx.tabUrl;
+    const rows = readParcelRows_(ctx.sheet);
+    const nowStamp = Utilities.formatDate(runDate, CONFIG.TIMEZONE, 'yyyy-MM-dd HH:mm');
+    let seq = 1;
+
+    sortedEntries.forEach(function (entry) {
+      const p = entry && entry.parcel;
+      const it = entry && entry.item;
+      if (!p || p.event === 'NONE') return;
+
+      const msgStamp = it && it.date
+        ? Utilities.formatDate(it.date, CONFIG.TIMEZONE, 'yyyy-MM-dd HH:mm')
+        : nowStamp;
+
+      if (p.event === 'READY_TO_PICKUP' || p.event === 'OUT_FOR_DELIVERY') {
+        const targetStatus = p.event === 'OUT_FOR_DELIVERY' ? 'W doręczeniu' : 'Do odbioru';
+        const existing = findMatchingActiveParcelRow_(rows, p);
+
+        if (existing) {
+          // Aktualizuj istniejący wpis (np. przypomnienie lub przejście W doręczeniu -> Do odbioru) bez duplikatu
+          existing.status = targetStatus;
+          if (p.location && (!existing.location || existing.location === existing.categoryTitle)) existing.location = p.location;
+          if (p.pickupCode && !existing.pickupCode) existing.pickupCode = p.pickupCode;
+          if (p.sender && !existing.sender) existing.sender = p.sender;
+          if (p.contents && !existing.contents) existing.contents = p.contents;
+          if (p.trackingNumber && !existing.trackingNumber) existing.trackingNumber = p.trackingNumber;
+          if (p.deadline) existing.deadline = p.deadline;
+          if (it && it.threadId) existing.threadId = it.threadId;
+
+          if (!dryRun && existing.rowNumber) {
+            ctx.sheet.getRange(existing.rowNumber, 2, 1, 11).setValues([[
+              existing.status,
+              existing.categoryTitle,
+              existing.location,
+              existing.pickupCode ? "'" + existing.pickupCode : '',
+              existing.sender,
+              existing.contents,
+              existing.trackingNumber ? "'" + existing.trackingNumber : '',
+              existing.deadline,
+              existing.addedAt,
+              existing.pickedUpAt,
+              existing.threadId
+            ]]);
+          }
+          summary.updated.push(existing);
+        } else {
+          const newId =
+            'P-' +
+            Utilities.formatDate(runDate, CONFIG.TIMEZONE, 'yyyyMMdd-HHmm') +
+            '-' +
+            String(seq++).padStart(2, '0');
+          const rec = {
+            rowNumber: null,
+            id: newId,
+            status: targetStatus,
+            category: p.category,
+            categoryTitle: p.categoryTitle,
+            location: p.location,
+            pickupCode: p.pickupCode,
+            sender: p.sender,
+            contents: p.contents,
+            trackingNumber: p.trackingNumber,
+            deadline: p.deadline,
+            addedAt: msgStamp,
+            pickedUpAt: '',
+            threadId: it && it.threadId ? it.threadId : ''
+          };
+
+          if (!dryRun) {
+            rec.rowNumber = appendParcelRow_(ctx.sheet, rec);
+          }
+          rows.push(rec);
+          summary.added.push(rec);
+        }
+      } else if (p.event === 'PICKED_UP') {
+        const matched = findMatchingActiveParcelRow_(rows, p);
+        if (matched) {
+          matched.status = 'Odebrana';
+          matched.pickedUpAt = msgStamp;
+          if (!dryRun && matched.rowNumber) {
+            ctx.sheet.getRange(matched.rowNumber, 2).setValue('Odebrana');
+            ctx.sheet.getRange(matched.rowNumber, 11).setValue(msgStamp);
+          }
+          summary.removed.push(matched);
+        } else {
+          // Przyszedł mail o odbiorze paczki, której nie było jeszcze w arkuszu — pokaż w sekcji usuniętych dla przejrzystości
+          summary.removed.push({
+            id: '',
+            status: 'Odebrana',
+            category: p.category,
+            categoryTitle: p.categoryTitle,
+            location: p.location,
+            pickupCode: p.pickupCode,
+            sender: p.sender,
+            contents: p.contents,
+            trackingNumber: p.trackingNumber,
+            deadline: '',
+            addedAt: '',
+            pickedUpAt: msgStamp,
+            threadId: it && it.threadId ? it.threadId : ''
+          });
+        }
+      }
+    });
+
+    summary.activeCount = rows.filter(function (r) { return isParcelStatusActive_(r.status); }).length;
+    return summary;
+  } catch (err) {
+    Logger.log('Ostrzeżenie: błąd synchronizacji modułu Przesyłki: %s', err.message);
+    return summary;
+  } finally {
+    if (lock) lock.releaseLock();
+  }
+}
+
+function getActiveParcelCountSafe_() {
+  try {
+    const ctx = ensureParcelsSheetConnected_({ createIfMissing: false });
+    return ctx ? ctx.activeCount : 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
+function markParcelStatusById_(parcelId, targetStatus) {
+  const lock = LockService.getScriptLock();
+  lock.tryLock(5000);
+  try {
+    const ctx = ensureParcelsSheetConnected_({ createIfMissing: false });
+    if (!ctx || !ctx.sheet) return { ok: false };
+    const rows = readParcelRows_(ctx.sheet);
+    const nowStamp = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd HH:mm');
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].id === parcelId) {
+        ctx.sheet.getRange(rows[i].rowNumber, 2).setValue(targetStatus);
+        ctx.sheet.getRange(rows[i].rowNumber, 11).setValue(targetStatus === 'Odebrana' ? nowStamp : '');
+        const label = [rows[i].categoryTitle, rows[i].sender || rows[i].location || rows[i].trackingNumber]
+          .filter(Boolean)
+          .join(' — ');
+        return { ok: true, label: label };
+      }
+    }
+    return { ok: false };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function addManualParcelEntry_(data) {
+  const lock = LockService.getScriptLock();
+  lock.tryLock(5000);
+  try {
+    const ctx = ensureParcelsSheetConnected_({ createIfMissing: true });
+    if (!ctx || !ctx.sheet) {
+      return { ok: false, error: 'Nie udało się podłączyć Arkusza Google.' };
+    }
+    const catMeta = getParcelCategoryMeta_(data.category);
+    const now = new Date();
+    const nowStamp = Utilities.formatDate(now, CONFIG.TIMEZONE, 'yyyy-MM-dd HH:mm');
+    const id = 'M-' + Utilities.formatDate(now, CONFIG.TIMEZONE, 'yyyyMMdd-HHmmss');
+    const rec = {
+      id: id,
+      status: catMeta.key === 'KURIER_BORSUCZA' ? 'W doręczeniu' : 'Do odbioru',
+      category: catMeta.key,
+      categoryTitle: catMeta.title,
+      location: truncate_(String(data.location || '').trim() || catMeta.title, 90),
+      pickupCode: truncate_(String(data.pickupCode || '').trim(), 24),
+      sender: truncate_(String(data.sender || '').trim(), 60),
+      contents: truncate_(String(data.contents || '').trim(), 100),
+      trackingNumber: truncate_(String(data.trackingNumber || '').trim(), 40),
+      deadline: truncate_(String(data.deadline || '').trim(), 40),
+      addedAt: nowStamp,
+      pickedUpAt: '',
+      threadId: ''
+    };
+    appendParcelRow_(ctx.sheet, rec);
+    return {
+      ok: true,
+      label: catMeta.title + (rec.sender ? ' — ' + rec.sender : '') + (rec.pickupCode ? ' (kod: ' + rec.pickupCode + ')' : '')
+    };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Renderuje zwięzłą kartę „Przesyłki do odbioru” w mailu raportu Gmail AI Triage:
+ * pokazuje przycisk do mobilnej listy przesyłek (Web App) + podsumowanie dodanych i usuniętych paczek.
+ */
+function renderParcelSummaryCardHtml_(parcelSummary, parcelsWebUrl, sheetUrl) {
+  if (!CONFIG.PARCELS_ENABLED || !parcelSummary) {
+    return '';
+  }
+  const added = parcelSummary.added || [];
+  const removed = parcelSummary.removed || [];
+  const activeCount = Number(parcelSummary.activeCount) || 0;
+
+  if (activeCount === 0 && added.length === 0 && removed.length === 0) {
+    return '';
+  }
+
+  const targetUrl = parcelsWebUrl || parcelSummary.tabUrl || sheetUrl || '';
+  const sheetLinkUrl = parcelSummary.tabUrl || sheetUrl || '';
+
+  let changesHtml = '';
+  if (added.length > 0) {
+    let addedRows = '';
+    added.forEach(function (p) {
+      const details = [
+        p.pickupCode ? '<strong>kod: ' + escapeHtml_(p.pickupCode) + '</strong>' : '',
+        p.sender ? escapeHtml_(p.sender) : '',
+        p.contents ? escapeHtml_(p.contents) : '',
+        p.deadline ? '(' + escapeHtml_(p.deadline) + ')' : ''
+      ].filter(Boolean).join(' · ');
+      addedRows +=
+        '<div style="font-size:11.5px;color:#166534;margin-top:3px;line-height:1.35;">' +
+        '<strong>+ ' + escapeHtml_(p.categoryTitle) + '</strong>' +
+        (details ? ' — ' + details : '') +
+        '</div>';
+    });
+    changesHtml +=
+      '<div style="margin-top:8px;padding:7px 10px;background:#f0fdf4;border-right:3px solid #22c55e;border-radius:4px;">' +
+      '<div style="font-size:10.5px;font-weight:700;color:#166534;text-transform:uppercase;letter-spacing:0.3px;">Dodano do listy (' + added.length + ')</div>' +
+      addedRows +
+      '</div>';
+  }
+
+  if (removed.length > 0) {
+    let removedRows = '';
+    removed.forEach(function (p) {
+      const details = [
+        p.sender ? escapeHtml_(p.sender) : '',
+        p.contents ? escapeHtml_(p.contents) : '',
+        p.trackingNumber ? '#' + escapeHtml_(p.trackingNumber) : ''
+      ].filter(Boolean).join(' · ');
+      removedRows +=
+        '<div style="font-size:11.5px;color:#475569;margin-top:3px;line-height:1.35;">' +
+        '<span style="text-decoration:line-through;">' + escapeHtml_(p.categoryTitle) + '</span>' +
+        (details ? ' — ' + details : '') +
+        '</div>';
+    });
+    changesHtml +=
+      '<div style="margin-top:6px;padding:7px 10px;background:#f8fafc;border-right:3px solid #94a3b8;border-radius:4px;">' +
+      '<div style="font-size:10.5px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:0.3px;">Usunięto / odebrane (' + removed.length + ')</div>' +
+      removedRows +
+      '</div>';
+  }
+
+  return (
+    '<div style="margin:6px 4px 12px 4px;padding:12px 14px;background:#fdfcf8;border:1px solid #ebe2cf;border-right:4px solid #cfb78a;border-radius:6px;">' +
+    '<table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>' +
+    '<td valign="middle">' +
+    '<div style="font-size:13px;font-weight:700;color:#6d5227;">Przesyłki do odbioru: ' + activeCount + '</div>' +
+    '<div style="font-size:11px;color:#8a6d3b;margin-top:2px;">Maile przesyłkowe zostały automatycznie zarchiwizowane i zsynchronizowane z listą.</div>' +
+    '</td>' +
+    '<td align="right" valign="middle" style="white-space:nowrap;padding-left:10px;">' +
+    (targetUrl
+      ? '<a href="' + escapeHtml_(targetUrl) + '" target="_blank" rel="noopener noreferrer" ' +
+        'style="display:inline-block;background:#6d5227;color:#ffffff;font-size:11.5px;font-weight:600;padding:7px 12px;border-radius:5px;text-decoration:none;">' +
+        'Lista przesyłek &#8594;</a>'
+      : '') +
+    '</td>' +
+    '</tr></table>' +
+    changesHtml +
+    (sheetLinkUrl
+      ? '<div style="margin-top:8px;font-size:10.5px;color:#64748b;">' +
+        '<a href="' + escapeHtml_(sheetLinkUrl) + '" target="_blank" rel="noopener noreferrer" style="color:#6d5227;text-decoration:none;font-weight:600;">Otwórz zakładkę „Przesyłki” w Google Sheets ↗</a>' +
+        '</div>'
+      : '') +
+    '</div>'
+  );
+}
+
+/**
+ * Mobilny widok listy przesyłek do odbioru w Web App (`action=parcels`),
+ * pogrupowany w 5 zdefiniowanych kategorii z 1-klik przyciskiem „✓ Odebrano” i kopiowaniem kodu.
+ */
+function renderParcelsPageBody_(webAppUrl, token, noticeHtml) {
+  const latestReportUrl = buildWebAppLink_(webAppUrl, { action: 'bulk', token: token });
+  const manageUrl = buildWebAppLink_(webAppUrl, { action: 'manage', token: token });
+  const refreshUrl = buildWebAppLink_(webAppUrl, { action: 'parcels', token: token });
+
+  let ctx = null;
+  let allRows = [];
+  try {
+    ctx = ensureParcelsSheetConnected_({ createIfMissing: true });
+    if (ctx && ctx.sheet) {
+      allRows = readParcelRows_(ctx.sheet);
+    }
+  } catch (err) {
+    noticeHtml += '<div class="alert alert-err">Błąd odczytu zakładki Przesyłki: ' + escapeHtml_(err.message) + '</div>';
+  }
+
+  const activeRows = allRows.filter(function (r) { return isParcelStatusActive_(r.status); });
+  const pickedRows = allRows.filter(function (r) { return !isParcelStatusActive_(r.status); }).slice(-10).reverse();
+
+  const grouped = {};
+  PARCEL_CATEGORIES.forEach(function (c) { grouped[c.key] = []; });
+  activeRows.forEach(function (r) {
+    if (!grouped[r.category]) grouped[r.category] = [];
+    grouped[r.category].push(r);
+  });
+
+  let categoriesHtml = '';
+  if (activeRows.length === 0) {
+    categoriesHtml =
+      '<div class="card" style="border-right-color:#4fa874;text-align:center;padding:22px 16px;">' +
+      '<h3 style="margin-top:0;color:#1b5e38;">Brak przesyłek do odbioru</h3>' +
+      '<p class="muted" style="margin-bottom:0;">Wszystkie paczki zostały odebrane. Nowe pojawią się automatycznie po kolejnym skanowaniu Gmail AI Triage.</p>' +
+      '</div>';
+  } else {
+    PARCEL_CATEGORIES.forEach(function (cat) {
+      const list = grouped[cat.key] || [];
+      if (list.length === 0) return;
+
+      let itemsHtml = '';
+      list.forEach(function (p, idx) {
+        const pickedUrl = buildWebAppLink_(webAppUrl, {
+          action: 'parcel_picked_up',
+          pid: p.id,
+          token: token
+        });
+        const gmailUrl = p.threadId ? 'https://mail.google.com/mail/u/0/#all/' + p.threadId : '';
+        const viewUrl = p.threadId
+          ? buildWebAppLink_(webAppUrl, { action: 'view', tid: p.threadId, token: token })
+          : '';
+        const borderBottom = idx < list.length - 1 ? 'border-bottom:1px solid #eef2f6;' : '';
+        const statusPill = p.status === 'W doręczeniu'
+          ? '<span class="pill" style="background:#e0f2fe;color:#075985;margin-left:6px;">W doręczeniu</span>'
+          : '';
+
+        itemsHtml +=
+          '<div style="padding:11px 12px;' + borderBottom + 'display:flex;align-items:flex-start;justify-content:space-between;gap:10px;">' +
+          '<div style="flex:1;min-width:0;">' +
+          '<div style="font-size:13px;font-weight:700;color:#0f172a;line-height:1.35;">' +
+          escapeHtml_(p.location || cat.title) +
+          statusPill +
+          '</div>' +
+          (p.pickupCode
+            ? '<div style="margin-top:5px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+              '<span style="display:inline-block;background:#fef9c3;color:#854d0e;border:1px solid #fde047;font-size:13px;font-weight:700;padding:2px 8px;border-radius:5px;letter-spacing:0.6px;">Kod: ' +
+              escapeHtml_(p.pickupCode) +
+              '</span>' +
+              '<button type="button" onclick="copyCode(this, \'' + escapeHtml_(p.pickupCode) + '\')" class="btn btn-sm btn-ghost" style="padding:2px 7px;font-size:11px;">Kopiuj</button>' +
+              '</div>'
+            : '') +
+          '<div style="font-size:12px;color:#334155;margin-top:5px;line-height:1.4;">' +
+          (p.sender ? '<strong>Nadawca:</strong> ' + escapeHtml_(p.sender) : '') +
+          (p.sender && p.contents ? ' &nbsp;·&nbsp; ' : '') +
+          (p.contents ? escapeHtml_(p.contents) : '') +
+          '</div>' +
+          '<div style="font-size:11px;color:#64748b;margin-top:3px;line-height:1.35;">' +
+          [
+            p.trackingNumber ? 'Nr: <code>' + escapeHtml_(p.trackingNumber) + '</code>' : '',
+            p.deadline ? 'Termin: <strong>' + escapeHtml_(p.deadline) + '</strong>' : '',
+            p.addedAt ? 'Dodano: ' + escapeHtml_(p.addedAt) : ''
+          ].filter(Boolean).join(' &nbsp;·&nbsp; ') +
+          '</div>' +
+          (gmailUrl
+            ? '<div style="margin-top:5px;"><a class="link js-open-link" style="font-size:11.5px;" href="' + escapeHtml_(gmailUrl) + '" data-mobile-href="' + escapeHtml_(viewUrl) + '" target="_blank" rel="noopener noreferrer">Otwórz maila ↗</a></div>'
+            : '') +
+          '</div>' +
+          '<div style="flex-shrink:0;">' +
+          '<a class="btn btn-sm btn-primary" target="_top" href="' + escapeHtml_(pickedUrl) + '" style="background:#edf7f1;color:#1b5e38;border-color:#b7e4c7;padding:8px 11px;">&#10003; Odebrano</a>' +
+          '</div>' +
+          '</div>';
+      });
+
+      categoriesHtml +=
+        '<div style="border:1px solid #e6e9ef;border-right:4px solid ' + cat.border + ';border-radius:7px;overflow:hidden;margin-bottom:12px;background:#fff;">' +
+        '<div style="background:' + cat.badgeBg + ';color:' + cat.badgeColor + ';padding:8px 12px;font-size:13px;font-weight:700;display:flex;justify-content:space-between;align-items:center;">' +
+        '<span>' + escapeHtml_(cat.title) + '</span>' +
+        '<span style="background:rgba(255,255,255,0.75);padding:1px 8px;border-radius:10px;font-size:11px;">' + list.length + '</span>' +
+        '</div>' +
+        itemsHtml +
+        '</div>';
+    });
+  }
+
+  // Opcje kategorii do formularza ręcznego dodania
+  let catOptionsHtml = '';
+  PARCEL_CATEGORIES.forEach(function (cat) {
+    catOptionsHtml += '<option value="' + escapeHtml_(cat.key) + '">' + escapeHtml_(cat.title) + '</option>';
+  });
+
+  // Ostatnio odebrane
+  let pickedHtml = '';
+  if (pickedRows.length > 0) {
+    let pickedList = '';
+    pickedRows.forEach(function (p) {
+      const restoreUrl = buildWebAppLink_(webAppUrl, {
+        action: 'parcel_restore',
+        pid: p.id,
+        token: token
+      });
+      pickedList +=
+        '<tr>' +
+        '<td><strong>' + escapeHtml_(p.categoryTitle) + '</strong><br><span class="muted">' +
+        escapeHtml_([p.sender, p.contents, p.trackingNumber].filter(Boolean).join(' · ') || p.location) +
+        '</span></td>' +
+        '<td class="muted" style="white-space:nowrap;">' + escapeHtml_(p.pickedUpAt || '') + '</td>' +
+        '<td style="text-align:right;white-space:nowrap;"><a class="btn btn-sm btn-ghost" target="_top" href="' + escapeHtml_(restoreUrl) + '">Cofnij</a></td>' +
+        '</tr>';
+    });
+    pickedHtml =
+      '<details class="card" style="padding:12px 16px;border-right-color:#cbd5e1;">' +
+      '<summary style="cursor:pointer;font-size:13px;font-weight:700;color:#475569;">Ostatnio odebrane (' + pickedRows.length + ')</summary>' +
+      '<table style="margin-top:10px;"><tbody>' + pickedList + '</tbody></table>' +
+      '</details>';
+  }
+
+  return (
+    noticeHtml +
+    '<div style="margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">' +
+    '<a class="link" target="_top" href="' + escapeHtml_(latestReportUrl) + '">← Aktualny raport triage</a>' +
+    '<div style="display:flex;gap:10px;align-items:center;">' +
+    (ctx && ctx.tabUrl
+      ? '<a class="link" target="_blank" rel="noopener noreferrer" href="' + escapeHtml_(ctx.tabUrl) + '">Arkusz Google (Przesyłki) ↗</a>'
+      : '') +
+    '<a class="link" target="_top" href="' + escapeHtml_(manageUrl) + '">Czarna lista</a>' +
+    '</div>' +
+    '</div>' +
+    '<div class="card" style="padding:14px 16px;margin-bottom:12px;border-right-color:#cfb78a;">' +
+    '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+    '<div>' +
+    '<div class="eyebrow">Gmail AI Triage · Lista odbioru</div>' +
+    '<h2 style="margin-bottom:2px;">Przesyłki do odbioru (' + activeRows.length + ')</h2>' +
+    '<p class="muted" style="margin:0;">Automatycznie aktualizowane z Gmaila (InPost, Allegro One, Orlen, Kurier, Sklep). Kliknij <strong>&#10003; Odebrano</strong> po odbiorze.</p>' +
+    '</div>' +
+    '<a target="_top" href="' + escapeHtml_(refreshUrl) + '" class="btn btn-sm btn-secondary">&#8635; Odśwież</a>' +
+    '</div>' +
+    '</div>' +
+    categoriesHtml +
+    '<details class="card" style="padding:12px 16px;border-right-color:#6ba8e5;">' +
+    '<summary style="cursor:pointer;font-size:13px;font-weight:700;color:#1a4d86;">+ Dodaj przesyłkę ręcznie (np. tylko z SMS)</summary>' +
+    '<form method="get" target="_top" action="' + escapeHtml_(webAppUrl) + '" style="margin-top:12px;display:grid;gap:8px;">' +
+    '<input type="hidden" name="action" value="parcel_add">' +
+    '<input type="hidden" name="token" value="' + escapeHtml_(token) + '">' +
+    '<select name="category" style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:5px;font-size:13px;background:#fff;">' + catOptionsHtml + '</select>' +
+    '<input type="text" name="location" placeholder="Lokalizacja / punkt (opcjonalnie)" style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:5px;font-size:13px;">' +
+    '<input type="text" name="pickup_code" placeholder="Kod odbioru / PIN" style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:5px;font-size:13px;">' +
+    '<input type="text" name="sender" placeholder="Nadawca / Sklep" style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:5px;font-size:13px;">' +
+    '<input type="text" name="contents" placeholder="Co jest w paczce (opcjonalnie)" style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:5px;font-size:13px;">' +
+    '<input type="text" name="tracking" placeholder="Nr przesyłki / zamówienia (opcjonalnie)" style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:5px;font-size:13px;">' +
+    '<input type="text" name="deadline" placeholder="Termin odbioru, np. do 28.12 18:00 (opcjonalnie)" style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:5px;font-size:13px;">' +
+    '<button type="submit" class="btn btn-primary">+ Zapisz na liście</button>' +
+    '</form>' +
+    '</details>' +
+    pickedHtml +
+    '<script>' +
+    'function copyCode(btn, code){' +
+    '  if(navigator.clipboard && navigator.clipboard.writeText){' +
+    '    navigator.clipboard.writeText(code).then(function(){btn.textContent="Skopiowano!";setTimeout(function(){btn.textContent="Kopiuj";},1500);});' +
+    '  }' +
+    '}' +
+    '(function(){' +
+    '  var isMobile=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent||"");' +
+    '  if(!isMobile)return;' +
+    '  var openLinks=document.querySelectorAll("a.js-open-link");' +
+    '  for(var i=0;i<openLinks.length;i++){var m=openLinks[i].getAttribute("data-mobile-href");if(m){openLinks[i].setAttribute("href",m);openLinks[i].setAttribute("target","_top");}}' +
     '})();' +
     '</script>'
   );

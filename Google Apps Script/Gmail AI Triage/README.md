@@ -4,7 +4,7 @@
 [![Gemini API](https://img.shields.io/badge/Gemini%20API-gemini--3.5--flash--lite-8E75B2.svg)](https://ai.google.dev/)
 [![Schedule](https://img.shields.io/badge/Harmonogram-08%3A15%20%7C%2015%3A00-brightgreen.svg)](#krok-6-harmonogram-0815-i-1500)
 
-Chmurowy automat działający 24/7, który **2 razy dziennie — o 08:15 i 15:00 (`Europe/Warsaw`)** — utrzymuje porządek w skrzynce Gmail (**Inbox Zero**), analizuje **wyłącznie nieobsłużone dotąd wiadomości** (oraz nowe odpowiedzi nawet na starych wątkach) i utrzymuje w Odebranych **maksymalnie 1 aktywny mail `[Gmail AI Triage]`** z eleganckim przyciskiem otwierającym interaktywny **panel zarządzania raportem (Web App)** z checkboxami, gotowymi odpowiedziami AI, podglądem na telefonie i 1-klik blokowaniem w **Arkuszu Google**.
+Chmurowy automat działający 24/7, który **2 razy dziennie — o 08:15 i 15:00 (`Europe/Warsaw`)** — utrzymuje porządek w skrzynce Gmail (**Inbox Zero**), analizuje **wyłącznie nieobsłużone dotąd wiadomości** (oraz nowe odpowiedzi nawet na starych wątkach) i utrzymuje w Odebranych **maksymalnie 1 aktywny mail `[Gmail AI Triage]`** z eleganckim przyciskiem otwierającym interaktywny **panel zarządzania raportem (Web App)** z checkboxami, gotowymi odpowiedziami AI, podglądem na telefonie, listą przesyłek do odbioru i 1-klik blokowaniem w **Arkuszu Google**.
 
 ---
 
@@ -18,7 +18,7 @@ Chmurowy automat działający 24/7, który **2 razy dziennie — o 08:15 i 15:00
 
 ---
 
-## Jak działa wersja 4.3 (Inbox Zero + 1 aktywny raport + Web App)
+## Jak działa wersja 4.3 (Inbox Zero + 1 aktywny raport + Web App + lista przesyłek)
 
 1. **Zawsze maksymalnie 1 raport `[Gmail AI Triage]` w Inbox (`ROLLING_ACTIVE_REPORT: true`):**
    * E-mail zawiera zwięzłe podsumowanie liczbowe sekcji oraz jeden przycisk **`Otwórz raport i zarządzaj wiadomościami →`**.
@@ -68,12 +68,13 @@ Puste sekcje są ukrywane. W każdej kategorii maile są sortowane **od najnowsz
 
 ## Interaktywny panel raportu (Web App — telefon i komputer)
 
-Po kliknięciu **`Otwórz raport i zarządzaj wiadomościami →`** otwiera się strona zarządzania raportem:
+Po kliknięciu **`Otwórz raport i zarządzaj wiadomościami →`** (lub wejściu na Twój stały link Rebrandly) otwiera się strona zarządzania raportem:
 
 | Funkcja | Działanie |
 |---|---|
 | **Checkbox przy każdym mailu** | Zaznaczanie pojedynczych wiadomości (na telefonie działa kliknięcie w cały wiersz). |
 | **Checkbox w nagłówku sekcji** | 1 kliknięciem zaznacza/odznacza **wszystkie maile z danej kategorii** (np. `☐ Istotne / Finanse`). |
+| **`↻ Odśwież`** | Ładuje najnowszą wersję raportu pod stałym adresem (przydatne, gdy trzymasz kartę otwartą przez cały dzień). |
 | **`Zaznacz wszystko` / `Odznacz`** | Zaznaczenie lub odznaczenie całej listy raportu. |
 | **Kliknięcie w temat** | **Komputer:** otwiera wątek bezpośrednio w Gmail Web (`#all/<id>`). **Telefon:** otwiera szybki, wbudowany podgląd wątku (`action=view`) z pełną treścią, załącznikami i ramką odpowiedzi AI. |
 | **`↩ Odpowiedz`** | Indywidualny przycisk przy każdym mailu z **gotową sugerowaną odpowiedzią AI**: na **telefonie** otwiera bezpośrednio zainstalowaną aplikację Gmail (`mailto:`), na **komputerze** okno pisania w Gmail Web. |
@@ -89,14 +90,31 @@ Po kliknięciu **`Otwórz raport i zarządzaj wiadomościami →`** otwiera się
 2. **100% wykrywanie nowych odpowiedzi (`processedMap` + `LAST_RUN_TS`):** nawet jeśli bardzo stary wątek wypadł z mapy `processedMap` (przycinanej bezpiecznie poniżej limitu 9 KB `PropertiesService`), nowa odpowiedź nowsza niż `GMAIL_AI_TRIAGE_LAST_RUN_TS` i tak trafi do raportu z odznaką `Nowa odp.`.
 3. **Modele Gemini** — po HTTP 503 skrypt od razu wybiera kolejny model w kolejności `gemini-3.5-flash-lite` → `gemini-3.8-flash` → `gemini-3.1-flash-lite`. Po HTTP 429 ponawia próbę po 2 s. Log pokazuje zużycie tokenów, jeśli API zwróci pole `usage`.
 4. **Bezpieczne kodowanie UTF-8 / emoji:** 4-bajtowe emoji w tematach (np. z Google Calendar) konwertowane są na encje HTML (`&#...;`), więc nie zamieniają się w ``.
-5. **Prywatność:** `store: false` w Gemini Interactions API oraz przechowywanie `GEMINI_API_KEY` wyłącznie w Script Properties.
+5. **Prywatność i rotacja tokenu:** `store: false` w Gemini Interactions API, przechowywanie `GEMINI_API_KEY` wyłącznie w Script Properties oraz funkcja `rotateWebAppToken()` do natychmiastowej zmiany tokenu dostępu Web App.
+
+---
+
+## Moduł przesyłek do odbioru (Google Sheets + mobilny widok Web App)
+
+Skrypt automatycznie wykrywa w Gmailu powiadomienia przesyłkowe (bez zewnętrznych API kurierskich — zero dodatkowych uprawnień OAuth), paruje maile **„czeka na odbiór / w doręczeniu”** z mailami **„odebrano / doręczono”**, archiwizuje je pod etykietą `AI-Triage/Przesylki` i utrzymuje zawsze aktualną listę w zakładce **`Przesyłki`** (w tym samym Arkuszu Google co czarna lista) oraz pod adresem Web App `?action=parcels`.
+
+* **5 kategorii odbioru:**
+  1. `Paczkomat InPost Borsucza 12`
+  2. `Paczkomat AllegroOne Zielonogórska`
+  3. `Paczkomat Orlen`
+  4. `Kurier Borsucza`
+  5. `Odbiór zamówienia w Sklepie`
+* **Wyciągane dane:** lokalizacja / punkt, kod odbioru (z przyciskiem `Kopiuj`), nadawca, zawartość paczki, numer przesyłki i termin odbioru.
+* **W raporcie email Triage:** pojawia się zwięzła karta **Przesyłki do odbioru** z bezpośrednim linkiem do listy w Web App oraz podsumowaniem **Dodano do listy (`+`)** i **Usunięto / odebrane (`-`)**.
+* **W mobilnym Web App:** 1-klik przycisk **`✓ Odebrano`** (z opcją `Cofnij`), link do oryginalnego maila oraz formularz ręcznego dodania przesyłki (np. z samego SMS-a).
+* **Opcjonalna ręczna inicjalizacja zakładki:** uruchom raz funkcję `setupParcelsSheet()` (lub pozwól, aby utworzyła się automatycznie przy pierwszej przesyłce).
 
 ---
 
 ## Hybrydowa czarna lista (Arkusz Google + Web App)
 
 * **Arkusz Google (`Gmail AI Triage — Czarna lista`):** tabela `Wpis (adres lub domena) | Typ | Aktywny (checkbox) | Źródło | Data dodania / Notatka` — obsługuje konkretne adresy (`jan@firma.pl`) oraz całe domeny (`@stomatologiapark.pl`).
-* **Panel Web App:** pełne zarządzanie (+ Dodaj, Włącz/Wyłącz, Usuń, link Otwórz Arkusz ↗), dostępne bezpośrednio dla właściciela konta.
+* **Panel Web App:** pełne zarządzanie (+ Dodaj, Włącz/Wyłącz, Usuń, link Otwórz Arkusz ↗ oraz powrót `← Wróć do aktualnego raportu`).
 
 ---
 
@@ -123,6 +141,14 @@ Po kliknięciu **`Otwórz raport i zarządzaj wiadomościami →`** otwiera się
 1. **Arkusz Google:** w edytorze wybierz funkcję **`setupBlacklistSheet`** i kliknij **Uruchom** (zatwierdź uprawnienia do Google Sheets). Skrypt utworzy arkusz, zapisze `BLACKLIST_SHEET_ID` i wypisze link w Dzienniku wykonania.
 2. **Web App:** kliknij **Wdróż → Nowe wdrożenie** (przy każdej kolejnej aktualizacji kodu: **Wdróż → Zarządzaj wdrożeniami → ikona ołówka → Wersja: Nowa wersja → Wdróż**), typ **Aplikacja internetowa**, *Wykonaj jako: Ja*, *Kto ma dostęp: Tylko ja* (lub *Każdy* przy wielu kontach Google w przeglądarce — dostęp chroni losowy token).
 3. **Kliknij raz wygenerowany link `/exec`** — panel sam automatycznie zapisze swój adres jako `WEB_APP_URL` (możesz go też ustawić przez `setWebAppUrl('https://script.google.com/macros/s/.../exec')`).
+
+### Krok 4b *(Opcjonalnie)*: 1 przyjazny adres w Rebrandly (działa przy kolejnych raportach i aktualizacjach)
+1. Uruchom w Apps Script funkcję **`getPermanentReportUrl`** — w Dzienniku wykonania dostaniesz stały URL docelowy (bez parametru `run=`):
+   * **Zalecany (gdy _Kto ma dostęp: Tylko ja_):** sam czysty adres `https://script.google.com/macros/s/<ID>/exec` (bez tokenu — dostęp chroni logowanie na Twoje konto Google).
+   * **Z tokenem (tylko jeśli _Kto ma dostęp: Każdy_):** najpierw uruchom **`rotateWebAppToken`**, aby wygenerować świeży token, a następnie użyj linku `.../exec?token=<NOWY_TOKEN>` i ustaw nieoczywisty alias w Rebrandly.
+2. W [Rebrandly](https://app.rebrandly.com/) utwórz krótki link (np. `rebrand.ly/moj-triage`) prowadzący do tego stałego adresu.
+3. *(Opcjonalnie)* Uruchom w Apps Script `setPublicReportUrl('https://rebrand.ly/moj-triage')` (lub wpisz adres w `CONFIG.PUBLIC_REPORT_URL`), aby główny przycisk w mailu również prowadził przez Twój przyjazny adres.
+4. Przy kolejnych aktualizacjach kodu w Apps Script aktualizuj **zawsze** przez **Wdróż → Zarządzaj wdrożeniami → Edytuj → Nowa wersja → Wdróż** — adres docelowy `/exec` w Rebrandly **nigdy się nie zmieni**.
 
 ### Krok 5: Diagnostyka i test (`checkSetup` → `testDryRun`)
 1. Uruchom **`checkSetup`** — sprawdź w logu, że wszystkie komponenty mają status `[OK]`.
