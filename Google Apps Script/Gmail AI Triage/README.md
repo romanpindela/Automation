@@ -102,7 +102,7 @@ Skrypt automatycznie wykrywa w Gmailu powiadomienia przesyłkowe (bez zewnętrzn
   1. `Paczkomat InPost Borsucza 12`
   2. `Paczkomat AllegroOne Zielonogórska`
   3. `Paczkomat Orlen`
-  4. `Kurier Borsucza`
+  4. `Kurier Borsucza` *(dzisiejsze doręczenia kurierskie z wykryciem rodzaju kuriera, np. `Kurier DPD`, `Kurier InPost`, `Kurier DHL`, `Kurier GLS`, `Kurier UPS`, `Kurier FedEx`, `Kurier Pocztex`)*
   5. `Odbiór zamówienia w Sklepie`
 * **Wyciągane dane:** lokalizacja / punkt, kod odbioru (z przyciskiem `Kopiuj`), nadawca, zawartość paczki, numer przesyłki i termin odbioru.
 * **W raporcie email Triage:** pojawia się zwięzła karta **Przesyłki do odbioru** z bezpośrednim linkiem do listy w Web App oraz podsumowaniem **Dodano do listy (`+`)** i **Usunięto / odebrane (`-`)**.

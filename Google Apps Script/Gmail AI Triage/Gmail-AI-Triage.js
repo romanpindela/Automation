@@ -1444,7 +1444,7 @@ function classifyBatchWithGemini_(batch, apiKey, deadline) {
                   type: 'string',
                   enum: ['NONE', 'READY_TO_PICKUP', 'OUT_FOR_DELIVERY', 'PICKED_UP'],
                   description:
-                    'READY_TO_PICKUP = paczka umieszczona w Paczkomacie/automacie/punkcie lub zamówienie gotowe do odbioru w sklepie; OUT_FOR_DELIVERY = kurier wydał paczkę do doręczenia dzisiaj; PICKED_UP = potwierdzenie odbioru lub doręczenia paczki; NONE = brak zdarzenia odbioru/doręczenia (np. samo nadanie lub w drodze).'
+                    'READY_TO_PICKUP = paczka umieszczona w Paczkomacie/automacie/punkcie lub zamówienie gotowe do odbioru w sklepie; OUT_FOR_DELIVERY = przesyłka kurierska z informacją, że kurier dostarczy ją DZISIAJ („w doręczeniu”, „dzisiaj dostarczymy”, „wydano kurierowi”); PICKED_UP = potwierdzenie odbioru lub doręczenia paczki; NONE = brak zdarzenia odbioru/dzisiejszego doręczenia (np. samo nadanie, w drodze, dostawa w innym dniu).'
                 },
                 category: {
                   type: 'string',
@@ -1464,11 +1464,11 @@ function classifyBatchWithGemini_(batch, apiKey, deadline) {
                 },
                 location: {
                   type: 'string',
-                  description: 'Dokładna lokalizacja / kod automatu / nazwa punktu lub sklepu (np. "KRK123M, Borsucza 12", "Allegro One Box Zielonogórska", "Empik").'
+                  description: 'Dla KURIER_BORSUCZA wpisz DOKŁADNIE rodzaj kuriera w formacie "Kurier <Przewoźnik>" (np. "Kurier DPD", "Kurier InPost", "Kurier DHL", "Kurier GLS", "Kurier UPS", "Kurier FedEx", "Kurier Pocztex", "Kurier Allegro One"). Dla pozostałych kategorii: dokładna lokalizacja / kod automatu / nazwa punktu lub sklepu (np. "KRK123M, Borsucza 12", "Allegro One Box Zielonogórska", "Empik").'
                 },
                 pickup_code: {
                   type: 'string',
-                  description: 'Kod odbioru / PIN skrytki (np. "482910") lub "" jeśli brak.'
+                  description: 'Kod odbioru / PIN skrytki (np. "482910") lub PIN dla kuriera, lub "" jeśli brak.'
                 },
                 sender: {
                   type: 'string',
@@ -1480,7 +1480,7 @@ function classifyBatchWithGemini_(batch, apiKey, deadline) {
                 },
                 deadline: {
                   type: 'string',
-                  description: 'Termin odbioru z automatu/sklepu (np. "do 27.12 18:00") lub "" jeśli brak.'
+                  description: 'Termin odbioru z automatu/sklepu (np. "do 27.12 18:00") lub okno godzinowe dzisiejszej dostawy kuriera (np. "dziś 10:00-12:00"), lub "" jeśli brak.'
                 }
               },
               required: ['event', 'category', 'tracking_number', 'location', 'pickup_code', 'sender', 'contents', 'deadline']
@@ -1642,7 +1642,7 @@ function buildSystemPrompt_() {
     '- `suggested_reply`: OBOWIĄZKOWO NIEPUSTE dla KAŻDEJ widocznej sekcji (`IMPORTANT_*`, `CURRENT_*`, `FYI_WORTH_KNOWING`)! Napisz krótką, naturalną, uprzejmą gotową odpowiedź (2-4 zdania, maks. 320 znaków, w języku maila, z podpisem "Pozdrawiam,\\nRoman") dopasowaną do konkretnej treści maila — np. odpowiedź na pytanie/ustalenie, potwierdzenie odbioru informacji/faktury, pytanie o status zamówienia/reklamacji lub prośba o kontakt przed doręczeniem. Puste "" wolno zwrócić WYŁĄCZNIE dla `SILENT_LINKEDIN_POST` i `SILENT_IGNORE`.',
     '- `parcel`: OBOWIĄZKOWY obiekt dla każdej wiadomości:',
     '  • Jeśli mail dotyczy paczki CZEKAJĄCEJ NA ODBIÓR w Paczkomacie / automacie / punkcie lub zamówienia gotowego do odbioru w sklepie -> `event: "READY_TO_PICKUP"`.',
-    '  • Jeśli mail dotyczy przesyłki KURIERSKIEJ wydanej do doręczenia dzisiaj -> `event: "OUT_FOR_DELIVERY"`.',
+    '  • Jeśli mail dotyczy przesyłki KURIERSKIEJ z informacją, że kurier dostarczy ją DZISIAJ (np. „dzisiaj dostarczymy”, „w doręczeniu”, „wydano kurierowi do doręczenia”, „kurier w drodze do Ciebie”) -> `event: "OUT_FOR_DELIVERY"`, `category: "KURIER_BORSUCZA"`, a w polu `location` wpisz rodzaj kuriera w formacie `Kurier <Przewoźnik>` (np. `Kurier DPD`, `Kurier InPost`, `Kurier DHL`, `Kurier GLS`, `Kurier UPS`, `Kurier FedEx`, `Kurier Pocztex`, `Kurier Allegro One`). Jeśli podano okno godzinowe dostawy (np. 10:00–12:00), wpisz je w `deadline`.',
     '  • Jeśli mail potwierdza ODEBRANIE lub DORĘCZENIE paczki (np. "Paczka została odebrana", "Odebrałeś przesyłkę", "Przesyłka doręczona") -> `event: "PICKED_UP"`.',
     '  • Dla wszystkich innych maili (w tym samo nadanie paczki, przygotowanie etykiety, „w drodze / w sortowni”, zwykłe zakupy) -> `event: "NONE"` i puste pola.',
     '  • Dobierz dokładnie `category`: `PACZKOMAT_INPOST` (InPost Paczkomat), `PACZKOMAT_ALLEGRO_ONE` (Allegro One Box / Punkt), `PACZKOMAT_ORLEN` (Orlen Paczka), `KURIER_BORSUCZA` (kurier DPD/DHL/GLS/UPS/InPost Kurier/FedEx/Pocztex z doręczeniem na adres), `ODBIOR_W_SKLEPIE` (odbiór osobisty zamówienia w sklepie stacjonarnym).',
@@ -2294,7 +2294,8 @@ function buildSummaryPlainText_(params, timeStr) {
       if (ps.added.length > 0) {
         lines.push('Dodano do listy (+' + ps.added.length + '):');
         ps.added.forEach(function (p) {
-          lines.push('  + [' + p.categoryTitle + '] ' + (p.pickupCode ? 'Kod: ' + p.pickupCode + ' | ' : '') + (p.sender || p.location || p.trackingNumber));
+          const locPart = p.location && p.location.toLowerCase() !== String(p.categoryTitle || '').toLowerCase() ? p.location + ' | ' : '';
+          lines.push('  + [' + p.categoryTitle + '] ' + locPart + (p.pickupCode ? 'Kod: ' + p.pickupCode + ' | ' : '') + (p.sender || p.trackingNumber));
         });
       }
       if (ps.removed.length > 0) {
@@ -4193,6 +4194,41 @@ function inferParcelCategoryFromItem_(item) {
   return 'ODBIOR_W_SKLEPIE';
 }
 
+function detectCourierLabel_(text, currentLocation) {
+  const rawLoc = String(currentLocation || '').trim();
+  if (/^kurier\s+\S+/i.test(rawLoc) && !/^kurier\s+borsucza$/i.test(rawLoc)) {
+    return rawLoc;
+  }
+
+  const hay = (rawLoc + '\n' + String(text || '')).toLowerCase();
+  const carriers = [
+    { re: /\bdpd\b/i, label: 'Kurier DPD' },
+    { re: /\bdhl\b/i, label: 'Kurier DHL' },
+    { re: /\bgls\b/i, label: 'Kurier GLS' },
+    { re: /\binpost\b/i, label: 'Kurier InPost' },
+    { re: /\bups\b/i, label: 'Kurier UPS' },
+    { re: /\bfedex\b/i, label: 'Kurier FedEx' },
+    { re: /pocztex/i, label: 'Kurier Pocztex' },
+    { re: /allegro\s*one/i, label: 'Kurier Allegro One' },
+    { re: /orlen/i, label: 'Kurier Orlen' },
+    { re: /amazon/i, label: 'Kurier Amazon' },
+    { re: /poczta\s*polska/i, label: 'Kurier Poczta Polska' },
+    { re: /\braben\b/i, label: 'Kurier Raben' },
+    { re: /\bambrig|ambro/i, label: 'Kurier Ambro Express' }
+  ];
+
+  for (let i = 0; i < carriers.length; i++) {
+    if (carriers[i].re.test(hay)) {
+      return carriers[i].label;
+    }
+  }
+
+  if (rawLoc && !/^kurier\s+borsucza$/i.test(rawLoc)) {
+    return /^kurier\b/i.test(rawLoc) ? rawLoc : 'Kurier ' + rawLoc;
+  }
+  return 'Kurier';
+}
+
 function extractFallbackPickupCode_(text) {
   const s = String(text || '');
   const labeled = s.match(/(?:kod\s*(?:odbioru|pin|do\s*skrytki)|pin)\s*[:#\-]?\s*(\d{4,8})\b/i);
@@ -4227,10 +4263,21 @@ function normalizeParcelDecision_(rawParcel, item) {
   const category = validCats.indexOf(rawCat) !== -1 ? rawCat : inferParcelCategoryFromItem_(item);
   const catMeta = getParcelCategoryMeta_(category);
 
-  const combinedText = [item && item.subject ? item.subject : '', item && item.snippet ? item.snippet : ''].join('\n');
+  const combinedText = [
+    item && item.subject ? item.subject : '',
+    item && item.from ? item.from : '',
+    item && item.snippet ? item.snippet : ''
+  ].join('\n');
   const trackingNumber = String(rawParcel.tracking_number || '').trim() || extractFallbackTrackingNumber_(combinedText);
-  const pickupCode = String(rawParcel.pickup_code || '').trim() || (event === 'READY_TO_PICKUP' ? extractFallbackPickupCode_(combinedText) : '');
-  const location = String(rawParcel.location || '').trim() || catMeta.title;
+  const pickupCode =
+    String(rawParcel.pickup_code || '').trim() ||
+    (event === 'READY_TO_PICKUP' || event === 'OUT_FOR_DELIVERY' ? extractFallbackPickupCode_(combinedText) : '');
+  let location = String(rawParcel.location || '').trim();
+  if (category === 'KURIER_BORSUCZA') {
+    location = detectCourierLabel_(combinedText, location);
+  } else if (!location) {
+    location = catMeta.title;
+  }
   const sender = String(rawParcel.sender || '').trim() || (item && item.senderName ? item.senderName : '');
   const contents = String(rawParcel.contents || '').trim();
   const deadline = String(rawParcel.deadline || '').trim();
@@ -4663,7 +4710,9 @@ function renderParcelSummaryCardHtml_(parcelSummary, parcelsWebUrl, sheetUrl) {
   if (added.length > 0) {
     let addedRows = '';
     added.forEach(function (p) {
+      const showLoc = p.location && p.location.toLowerCase() !== String(p.categoryTitle || '').toLowerCase();
       const details = [
+        showLoc ? '<strong>' + escapeHtml_(p.location) + '</strong>' : '',
         p.pickupCode ? '<strong>kod: ' + escapeHtml_(p.pickupCode) + '</strong>' : '',
         p.sender ? escapeHtml_(p.sender) : '',
         p.contents ? escapeHtml_(p.contents) : '',
@@ -4685,7 +4734,9 @@ function renderParcelSummaryCardHtml_(parcelSummary, parcelsWebUrl, sheetUrl) {
   if (removed.length > 0) {
     let removedRows = '';
     removed.forEach(function (p) {
+      const showLoc = p.location && p.location.toLowerCase() !== String(p.categoryTitle || '').toLowerCase();
       const details = [
+        showLoc ? escapeHtml_(p.location) : '',
         p.sender ? escapeHtml_(p.sender) : '',
         p.contents ? escapeHtml_(p.contents) : '',
         p.trackingNumber ? '#' + escapeHtml_(p.trackingNumber) : ''
@@ -4894,7 +4945,7 @@ function renderParcelsPageBody_(webAppUrl, token, noticeHtml) {
     '<input type="hidden" name="action" value="parcel_add">' +
     '<input type="hidden" name="token" value="' + escapeHtml_(token) + '">' +
     '<select name="category" style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:5px;font-size:13px;background:#fff;">' + catOptionsHtml + '</select>' +
-    '<input type="text" name="location" placeholder="Lokalizacja / punkt (opcjonalnie)" style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:5px;font-size:13px;">' +
+    '<input type="text" name="location" placeholder="Lokalizacja / punkt lub rodzaj kuriera (np. Kurier DPD)" style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:5px;font-size:13px;">' +
     '<input type="text" name="pickup_code" placeholder="Kod odbioru / PIN" style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:5px;font-size:13px;">' +
     '<input type="text" name="sender" placeholder="Nadawca / Sklep" style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:5px;font-size:13px;">' +
     '<input type="text" name="contents" placeholder="Co jest w paczce (opcjonalnie)" style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:5px;font-size:13px;">' +
